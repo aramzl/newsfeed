@@ -540,7 +540,7 @@ article was kept or dropped and why.
 ## Development
 
 ```bash
-.venv/bin/python -m pytest -q      # 288 tests, no network, Ollama mocked
+.venv/bin/python -m pytest -q      # 318 tests, no network, Ollama mocked
 .venv/bin/python -m ruff check .
 ```
 
