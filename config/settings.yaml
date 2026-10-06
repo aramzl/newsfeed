@@ -1,0 +1,50 @@
+# news-digest settings. Paths starting with ~ are expanded.
+
+ollama:
+  host: http://localhost:11434
+  # One chat model does both scoring and summarizing: it is the faster of the
+  # two models here (~3B active params per token) as well as the stronger.
+  scoring_model: qwen3.6:35b-a3b
+  summary_model: qwen3.6:35b-a3b
+  # Embeddings need a dedicated embedding model — a chat model cannot stand in.
+  embedding_model: nomic-embed-text
+  timeout_seconds: 180
+  max_retries: 3
+
+selection:
+  max_articles: 10              # hard cap on digest size
+  min_score: 0.55               # keep articles with final score >= this
+  lookback_hours: 36            # ignore items published before now - this
+  llm_weight: 0.7               # learned_weight = 1.0 - llm_weight
+  min_ratings_for_learning: 10  # learned signal is off until this many ratings exist
+  top_k_similar: 5              # k for the top-k cosine similarity means
+  few_shot_examples: 6          # recent rated titles shown to the scoring model
+
+summary:
+  max_sentences: 2              # per line of New/Impact/Action, not per summary
+  max_input_chars: 12000        # article text is truncated to this before prompting
+
+fetch:
+  user_agent: "news-digest/0.1 (personal use; +local)"
+  timeout_seconds: 20
+  max_retries: 2
+  per_host_delay_seconds: 1.0   # minimum gap between requests to the same host
+  max_links_per_website: 25     # cap on links discovered from a `website` source
+
+notifications:
+  enabled: true
+  notifier: imessage            # imessage | console | disabled
+  shortcut_name: NewsDigestNotify
+  payload_path: /tmp/news_digest_message.txt
+  max_chars_per_message: 1200   # digest is split into chunks of at most this
+  message_delay_seconds: 3.0    # gap between chunks; Messages refuses rapid sends
+  alert_on_failure: true
+
+logging:
+  level: INFO                   # DEBUG shows per-article decisions
+  file: ~/Library/Logs/news-digest/digest.log
+  max_bytes: 5242880
+  backup_count: 5
+
+database:
+  path: ~/.local/share/news-digest/digest.db

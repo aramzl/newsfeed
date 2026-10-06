@@ -1,0 +1,312 @@
+# feeds.yaml — news digest sources
+# type: rss     -> direct feed URL
+# type: website -> page URL; the fetcher auto-discovers a feed (<link rel="alternate">) or scrapes article links
+# Run `digest sources test` after editing to confirm every source resolves.
+
+sources:
+
+  # ─────────────────────────────────────────────
+  # IAM / AuthN / AuthZ — standards & vendors
+  # ─────────────────────────────────────────────
+  - name: OpenID Foundation
+    type: rss
+    url: https://openid.net/feed/
+    tags: [iam, standards]
+
+  - name: FIDO Alliance (passkeys)
+    type: rss
+    url: https://fidoalliance.org/feed/
+    tags: [iam, authn, passkeys]
+
+  - name: IETF OAuth WG documents
+    type: website
+    url: https://datatracker.ietf.org/wg/oauth/documents/
+    tags: [iam, oauth, standards]
+
+  - name: Okta Developer Blog
+    type: rss
+    url: https://developer.okta.com/feed.xml
+    tags: [iam, vendor]
+
+  - name: Auth0 Blog
+    type: rss
+    url: https://auth0.com/blog/rss.xml
+    tags: [iam, vendor]
+
+  - name: Okta Security
+    type: website
+    url: https://sec.okta.com/
+    tags: [iam, security]
+
+  - name: Microsoft Entra Blog
+    type: website
+    url: https://techcommunity.microsoft.com/category/microsoft-entra/blog/identity
+    tags: [iam, vendor]
+
+  - name: Ory Blog
+    type: website
+    url: https://www.ory.sh/blog
+    tags: [iam, oss]
+
+  - name: Duende (IdentityServer) Blog
+    type: website
+    url: https://duendesoftware.com/blog
+    tags: [iam, oauth]
+
+  - name: Aaron Parecki (OAuth)
+    type: website
+    url: https://aaronparecki.com/
+    tags: [iam, oauth, people]
+
+  - name: AuthZed Blog (Zanzibar / SpiceDB)
+    type: website
+    url: https://authzed.com/blog
+    tags: [authz]
+
+  - name: Cerbos Blog
+    type: website
+    url: https://www.cerbos.dev/blog
+    tags: [authz]
+
+  - name: Oso Blog
+    type: website
+    url: https://www.osohq.com/blog
+    tags: [authz]
+
+  - name: Open Policy Agent Blog
+    type: rss
+    # blog.openpolicyagent.org advertises /blog/rss.xml but 404s on it;
+    # the canonical host serves the same feed.
+    url: https://openpolicyagent.org/blog/rss.xml
+    tags: [authz, oss]
+
+  - name: SPIFFE / workload identity (CNCF blog)
+    type: rss
+    url: https://www.cncf.io/blog/feed/
+    tags: [workload-identity, cloud-native]
+
+  - name: KuppingerCole
+    type: website
+    url: https://www.kuppingercole.com/blog
+    tags: [iam, analyst]
+
+  # ─────────────────────────────────────────────
+  # AI authentication / agent identity / AI security
+  # ─────────────────────────────────────────────
+  - name: Simon Willison (LLM security, prompt injection)
+    type: rss
+    url: https://simonwillison.net/atom/everything/
+    tags: [ai, ai-security]
+
+  - name: Embrace The Red (AI red teaming)
+    type: website
+    url: https://embracethered.com/blog/
+    tags: [ai, ai-security]
+
+  - name: Model Context Protocol (spec & auth changes)
+    type: rss
+    # The spec page itself only yields section links. Commits to the spec repo
+    # surface real changes; dependabot noise scores low against criteria.md.
+    url: https://github.com/modelcontextprotocol/modelcontextprotocol/commits/main.atom
+    tags: [ai, agent-auth]
+
+  - name: HN — agent auth / MCP auth
+    type: rss
+    url: https://hnrss.org/newest?q=%22agent+identity%22+OR+%22MCP+auth%22+OR+%22agentic+auth%22&points=20
+    tags: [ai, agent-auth]
+
+  - name: Google News — AI agent authentication
+    type: rss
+    url: https://news.google.com/rss/search?q=%22AI+agent%22+(authentication+OR+authorization+OR+identity)&hl=en-US&gl=US&ceid=US:en
+    tags: [ai, agent-auth]
+    # news.google.com links redirect via JavaScript, so the page cannot be
+    # scraped. Judged on the headline alone; no summary is generated and the
+    # link still opens the story in a browser.
+    headline_only: true
+
+  # ─────────────────────────────────────────────
+  # Security incidents & threat intel
+  # ─────────────────────────────────────────────
+  - name: Krebs on Security
+    type: rss
+    url: https://krebsonsecurity.com/feed/
+    tags: [security, incidents]
+
+  - name: BleepingComputer
+    type: rss
+    url: https://www.bleepingcomputer.com/feed/
+    tags: [security, incidents]
+
+  - name: The Record (Recorded Future News)
+    type: rss
+    url: https://therecord.media/feed
+    tags: [security, incidents]
+
+  - name: The Hacker News
+    type: rss
+    url: https://feeds.feedburner.com/TheHackersNews
+    tags: [security, incidents]
+
+  - name: SecurityWeek
+    type: rss
+    url: https://www.securityweek.com/feed/
+    tags: [security]
+
+  - name: Dark Reading
+    type: rss
+    url: https://www.darkreading.com/rss.xml
+    tags: [security]
+
+  - name: Ars Technica — Security
+    type: rss
+    url: https://arstechnica.com/security/feed/
+    tags: [security]
+
+  - name: Schneier on Security
+    type: rss
+    url: https://www.schneier.com/feed/atom/
+    tags: [security, analysis]
+
+  - name: CISA Advisories
+    type: rss
+    url: https://www.cisa.gov/cybersecurity-advisories/all.xml
+    tags: [security, advisories]
+    # CISA 403s any agent it does not recognise (a browser string included).
+    # It accepts the name of the HTTP library we actually use.
+    user_agent: python-httpx/0.28.1
+
+  - name: Google Security Blog
+    type: rss
+    url: https://security.googleblog.com/feeds/posts/default
+    tags: [security, vendor]
+
+  - name: Cloudflare Blog
+    type: rss
+    url: https://blog.cloudflare.com/rss/
+    tags: [security, network, pqc]
+
+  - name: Wiz Research
+    type: website
+    url: https://www.wiz.io/blog/tag/research
+    tags: [security, cloud]
+
+  - name: Google News — identity breaches
+    type: rss
+    url: https://news.google.com/rss/search?q=(Okta+OR+Entra+OR+%22identity+provider%22+OR+SSO+OR+OAuth)+(breach+OR+vulnerability+OR+compromise)&hl=en-US&gl=US&ceid=US:en
+    tags: [security, iam, incidents]
+    # news.google.com links redirect via JavaScript, so the page cannot be
+    # scraped. Judged on the headline alone; no summary is generated and the
+    # link still opens the story in a browser.
+    headline_only: true
+
+  # ─────────────────────────────────────────────
+  # Post-quantum crypto (where quantum meets IAM)
+  # ─────────────────────────────────────────────
+  - name: NIST Post-Quantum Cryptography
+    type: website
+    url: https://csrc.nist.gov/projects/post-quantum-cryptography/news
+    tags: [pqc, quantum, crypto]
+
+  # ─────────────────────────────────────────────
+  # Quantum computing — general
+  # ─────────────────────────────────────────────
+  - name: The Quantum Insider
+    type: rss
+    url: https://thequantuminsider.com/feed/
+    tags: [quantum]
+
+  - name: Quantum Computing Report
+    type: rss
+    url: https://quantumcomputingreport.com/feed/
+    tags: [quantum, industry]
+
+  - name: IEEE Spectrum — Quantum Computing
+    type: website
+    url: https://spectrum.ieee.org/topic/computing/quantum-computing/
+    tags: [quantum]
+
+  - name: Phys.org — Quantum Physics
+    type: rss
+    url: https://phys.org/rss-feed/physics-news/quantum-physics/
+    tags: [quantum, research]
+
+  - name: Shtetl-Optimized (Scott Aaronson)
+    type: rss
+    url: https://scottaaronson.blog/?feed=rss2
+    tags: [quantum, analysis]
+
+  - name: IBM Quantum Blog
+    type: website
+    url: https://www.ibm.com/quantum/blog
+    tags: [quantum, vendor]
+
+  - name: Google Quantum AI
+    type: website
+    url: https://quantumai.google/
+    tags: [quantum, vendor]
+
+  # ─────────────────────────────────────────────
+  # IonQ & competitors
+  # ─────────────────────────────────────────────
+  # investors.ionq.com returns 403 to every client tested, curl included, so
+  # there is nothing to fetch. "Google News — IonQ" below covers the same
+  # releases. Re-enable if they ever open the IR host up.
+  - name: IonQ press releases
+    type: website
+    url: https://investors.ionq.com/news-events/press-releases
+    tags: [quantum, ionq]
+    enabled: false
+
+  # SEC EDGAR requires a descriptive User-Agent containing a contact email, or
+  # it returns 403. Put your own address in `user_agent` below and set
+  # `enabled: true` — it is left out deliberately so the project stores no
+  # personal contact details.
+  - name: IonQ SEC filings (8-K)
+    type: rss
+    url: https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=IONQ&type=8-K&output=atom
+    tags: [quantum, ionq, filings]
+    enabled: false
+    # user_agent: "news-digest/0.1 (you@example.com)"
+
+  - name: Google News — IonQ
+    type: rss
+    url: https://news.google.com/rss/search?q=IonQ&hl=en-US&gl=US&ceid=US:en
+    tags: [quantum, ionq]
+    # news.google.com links redirect via JavaScript, so the page cannot be
+    # scraped. Judged on the headline alone; no summary is generated and the
+    # link still opens the story in a browser.
+    headline_only: true
+
+  - name: Google News — public quantum competitors
+    type: rss
+    url: https://news.google.com/rss/search?q=Rigetti+OR+%22D-Wave+Quantum%22+OR+Quantinuum+OR+%22Quantum+Computing+Inc%22&hl=en-US&gl=US&ceid=US:en
+    tags: [quantum, competitors]
+    # news.google.com links redirect via JavaScript, so the page cannot be
+    # scraped. Judged on the headline alone; no summary is generated and the
+    # link still opens the story in a browser.
+    headline_only: true
+
+  - name: Google News — private quantum competitors
+    type: rss
+    url: https://news.google.com/rss/search?q=PsiQuantum+OR+QuEra+OR+%22Atom+Computing%22+OR+Pasqal+OR+Infleqtion+OR+IQM+OR+Xanadu&hl=en-US&gl=US&ceid=US:en
+    tags: [quantum, competitors]
+    # news.google.com links redirect via JavaScript, so the page cannot be
+    # scraped. Judged on the headline alone; no summary is generated and the
+    # link still opens the story in a browser.
+    headline_only: true
+
+  - name: Quantinuum News
+    type: website
+    url: https://www.quantinuum.com/news
+    tags: [quantum, competitors]
+
+  - name: Rigetti press releases
+    type: rss
+    # The HTML page times out; this feed is served by the same host.
+    url: https://investors.rigetti.com/rss/news-releases.xml
+    tags: [quantum, competitors]
+
+  - name: D-Wave press releases
+    type: website
+    url: https://www.dwavequantum.com/company/newsroom/
+    tags: [quantum, competitors]
