@@ -207,6 +207,16 @@ def known_title_fingerprints(conn: sqlite3.Connection, since: str | None = None)
     return {row["title_fingerprint"] for row in rows}
 
 
+# Mirrors the backfill in migrations/003_analytics.sql.
+EVENT_AT_SQL = (
+    "CASE WHEN published_at IS NULL"
+    " OR strftime('%Y-%m-%dT%H:%M:%SZ', published_at) IS NULL"
+    " OR julianday(published_at) > julianday(fetched_at)"
+    " THEN strftime('%Y-%m-%dT%H:%M:%SZ', fetched_at)"
+    " ELSE strftime('%Y-%m-%dT%H:%M:%SZ', published_at) END"
+)
+
+
 def insert_article(
     conn: sqlite3.Connection,
     *,
@@ -238,7 +248,9 @@ def insert_article(
                 content_hash,
             ),
         )
-    return int(cursor.lastrowid)
+        article_id = int(cursor.lastrowid)
+        conn.execute(f"UPDATE articles SET event_at = {EVENT_AT_SQL} WHERE id = ?", (article_id,))
+    return article_id
 
 
 def article_by_id(conn: sqlite3.Connection, article_id: int) -> sqlite3.Row | None:
@@ -251,16 +263,22 @@ def article_by_id(conn: sqlite3.Connection, article_id: int) -> sqlite3.Row | No
 
 
 def store_embedding(
-    conn: sqlite3.Connection, article_id: int, model: str, vector: bytes, dim: int
+    conn: sqlite3.Connection,
+    article_id: int,
+    model: str,
+    vector: bytes,
+    dim: int,
+    *,
+    prefix: str | None = None,
 ) -> None:
     with transaction(conn):
         conn.execute(
-            "INSERT INTO embeddings (article_id, model, dim, vector, created_at)"
-            " VALUES (?, ?, ?, ?, ?)"
+            "INSERT INTO embeddings (article_id, model, dim, vector, created_at, prefix)"
+            " VALUES (?, ?, ?, ?, ?, ?)"
             " ON CONFLICT (article_id) DO UPDATE SET"
             "   model = excluded.model, dim = excluded.dim, vector = excluded.vector,"
-            "   created_at = excluded.created_at",
-            (article_id, model, dim, vector, _now()),
+            "   created_at = excluded.created_at, prefix = excluded.prefix",
+            (article_id, model, dim, vector, _now(), prefix),
         )
 
 
@@ -420,3 +438,81 @@ def recent_titles(conn: sqlite3.Connection, since: str) -> list[str]:
             "SELECT title FROM articles WHERE fetched_at >= ? ORDER BY id DESC", (since,)
         )
     ]
+
+
+# --------------------------------------------------------------------------- #
+# sightings — every item every run fetched, whatever became of it
+# --------------------------------------------------------------------------- #
+
+# Outcomes that come from actually trying to store the item. They replace an
+# earlier outcome; a repeat sighting (duplicate, stale) never does.
+_EXTRACTION_OUTCOMES = ("stored", "no_text", "extract_error")
+
+
+def record_sightings(conn: sqlite3.Connection, run_id: int, rows: Sequence[dict]) -> None:
+    """Upsert one row per (URL, source). ``rows`` carry the sightings columns."""
+    now = _now()
+    placeholders = ", ".join("?" for _ in _EXTRACTION_OUTCOMES)
+    with transaction(conn):
+        sql = (
+            "INSERT INTO sightings (url_normalized, source_name, url_original, title,"
+            " published_at, first_seen_at, last_seen_at, first_run_id, last_run_id,"
+            " times_seen, outcome, article_id)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)"
+            " ON CONFLICT (url_normalized, source_name) DO UPDATE SET"
+            "   last_seen_at = excluded.last_seen_at,"
+            "   last_run_id = excluded.last_run_id,"
+            "   times_seen = sightings.times_seen + 1,"
+            f"  outcome = CASE WHEN excluded.outcome IN ({placeholders})"
+            "     THEN excluded.outcome ELSE sightings.outcome END,"
+            "   article_id = COALESCE(excluded.article_id, sightings.article_id)"
+        )
+        for row in rows:
+            conn.execute(
+                sql,
+                (
+                    row["url_normalized"],
+                    row["source_name"],
+                    row["url_original"],
+                    row["title"],
+                    row["published_at"],
+                    now,
+                    now,
+                    run_id,
+                    run_id,
+                    row["outcome"],
+                    row["article_id"],
+                    *_EXTRACTION_OUTCOMES,
+                ),
+            )
+
+
+def _lookup(conn: sqlite3.Connection, column: str, values: set[str]) -> dict[str, int]:
+    """Map each value of ``column`` to the newest article carrying it."""
+    found: dict[str, int] = {}
+    ordered = list(values)
+    for start in range(0, len(ordered), 500):
+        chunk = ordered[start:start + 500]
+        marks = ", ".join("?" for _ in chunk)
+        for row in conn.execute(
+            f"SELECT {column} AS v, MAX(id) AS id FROM articles"
+            f" WHERE {column} IN ({marks}) GROUP BY {column}",
+            chunk,
+        ):
+            found[row["v"]] = int(row["id"])
+    return found
+
+
+def article_ids_by(
+    conn: sqlite3.Connection,
+    *,
+    urls: set[str] = frozenset(),
+    fingerprints: set[str] = frozenset(),
+    titles: set[str] = frozenset(),
+) -> tuple[dict[str, int], dict[str, int], dict[str, int]]:
+    """Resolve what a duplicate duplicates: by URL, title fingerprint and title."""
+    return (
+        _lookup(conn, "url_normalized", set(urls)),
+        _lookup(conn, "title_fingerprint", set(fingerprints)),
+        _lookup(conn, "title", set(titles)),
+    )

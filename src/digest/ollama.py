@@ -154,6 +154,8 @@ class OllamaClient:
         *,
         temperature: float = 0.0,
         json_format: bool = False,
+        schema: dict[str, Any] | None = None,
+        num_predict: int | None = None,
     ) -> str:
         payload: dict[str, Any] = {
             "model": model,
@@ -161,8 +163,13 @@ class OllamaClient:
             "stream": False,
             "options": {"temperature": temperature},
         }
-        if json_format:
+        if schema is not None:
+            # Structured output: Ollama constrains decoding to this JSON schema.
+            payload["format"] = schema
+        elif json_format:
             payload["format"] = "json"
+        if num_predict is not None:
+            payload["options"]["num_predict"] = num_predict
         if self._supports_think_flag:
             # Reasoning models otherwise put the answer in `thinking` and leave
             # `response` empty, which looks exactly like a model that failed.
@@ -190,6 +197,21 @@ class OllamaClient:
         """Generate with ``format=json`` and parse the result."""
         return extract_json_object(self.generate(model, prompt, temperature=temperature,
                                                  json_format=True))
+
+    def generate_structured(
+        self,
+        model: str,
+        prompt: str,
+        schema: dict[str, Any],
+        *,
+        temperature: float = 0.0,
+        num_predict: int | None = None,
+    ) -> dict[str, Any]:
+        """Generate JSON constrained to ``schema`` and parse the result."""
+        return extract_json_object(
+            self.generate(model, prompt, temperature=temperature, schema=schema,
+                          num_predict=num_predict)
+        )
 
     def embed(self, model: str, text: str) -> list[float]:
         """Embed one string. Falls back to the legacy endpoint on older servers."""

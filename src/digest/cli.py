@@ -86,8 +86,12 @@ def run(
     verbose: Annotated[
         bool, typer.Option("--verbose", "-v", help="Show per-article decisions on the console.")
     ] = False,
+    skip_enrich: Annotated[
+        bool,
+        typer.Option("--skip-enrich", help="Skip classification, clustering and the KEV refresh."),
+    ] = False,
 ) -> None:
-    """Fetch, select, summarize and deliver today's digest."""
+    """Fetch, select, summarize and deliver today's digest, then enrich it."""
     ctx = _bootstrap(config_dir, verbose=verbose)
     settings = ctx.config.settings
     notifier = build_notifier(settings.notifications, force_console=dry_run)
@@ -114,23 +118,47 @@ def run(
             pipeline = DigestPipeline(ctx.config, ctx.conn, ollama, fetcher, notifier)
             outcome = pipeline.run()
 
-    if outcome.status != "success":
-        typer.secho(
-            f"Run {outcome.run_id} finished {outcome.status}: "
-            f"{len(outcome.errors)} problem(s). See `digest status`.",
-            fg=typer.colors.YELLOW,
-            err=True,
-        )
-        if not dry_run:
-            send_failure_alert(notifier, ctx.config, outcome.status, outcome.errors)
-    else:
-        typer.secho(
-            f"Run {outcome.run_id} success: {outcome.counts.summarized} article(s) delivered.",
-            fg=typer.colors.GREEN,
-        )
+            # The digest is out; report on it before the slower enrichment.
+            if outcome.status != "success":
+                typer.secho(
+                    f"Run {outcome.run_id} finished {outcome.status}: "
+                    f"{len(outcome.errors)} problem(s). See `digest status`.",
+                    fg=typer.colors.YELLOW,
+                    err=True,
+                )
+                if not dry_run:
+                    send_failure_alert(notifier, ctx.config, outcome.status, outcome.errors)
+            else:
+                typer.secho(
+                    f"Run {outcome.run_id} success: "
+                    f"{outcome.counts.summarized} article(s) delivered.",
+                    fg=typer.colors.GREEN,
+                )
+
+            if settings.analytics.enabled and not skip_enrich and outcome.status != "failed":
+                _enrich_after_run(ctx, ollama, fetcher, outcome)
 
     if outcome.status == "failed":
         raise typer.Exit(code=1)
+
+
+def _enrich_after_run(ctx: Context, ollama, fetcher, outcome) -> None:
+    """Classify, cluster and refresh KEV. Problems here never fail the run."""
+    from .analytics.enrich import Enricher
+
+    try:
+        result = Enricher(ctx.config, ctx.conn, ollama, fetcher).run(
+            run_id=outcome.run_id,
+            article_ids=outcome.article_ids,
+            backlog=ctx.config.settings.analytics.backlog_per_run,
+        )
+    except Exception:
+        log.exception("Enrichment failed")
+        return
+    typer.echo(
+        f"Enrichment {result.status}: {result.classified} classified, "
+        f"{result.clustered} clustered, {result.classify_remaining} unclassified left."
+    )
 
 
 # --------------------------------------------------------------------------- #
@@ -325,6 +353,96 @@ def show(
         typer.echo(f"   {row['summary'] or '(no summary)'}")
         typer.echo(f"   {row['url_original']}")
         typer.echo(f"   — {row['source_name']} · {score} · {row['llm_reason'] or ''}\n")
+
+
+# --------------------------------------------------------------------------- #
+# enrich
+# --------------------------------------------------------------------------- #
+
+
+@app.command()
+def enrich(
+    limit: Annotated[
+        int | None,
+        typer.Option("--limit", "-n", help="Classify at most this many articles (newest first)."),
+    ] = None,
+    reclassify: Annotated[
+        bool, typer.Option("--reclassify", help="Redo articles from an older taxonomy version.")
+    ] = False,
+    recluster: Annotated[
+        bool, typer.Option("--recluster", help="Rebuild every story cluster from scratch.")
+    ] = False,
+    no_classify: Annotated[
+        bool, typer.Option("--no-classify", help="Only refresh KEV, embeddings and clusters.")
+    ] = False,
+    no_kev: Annotated[bool, typer.Option("--no-kev", help="Skip the CISA KEV download.")] = False,
+    config_dir: ConfigDir = DEFAULT_CONFIG_DIR,
+) -> None:
+    """Classify the backlog, refresh CISA KEV and story clusters. Safe to stop and rerun."""
+    from .analytics.enrich import Enricher
+
+    ctx = _bootstrap(config_dir)
+    settings = ctx.config.settings
+    with OllamaClient(settings.ollama) as ollama:
+        models = [settings.ollama.embedding_model]
+        if not no_classify:
+            models.append(settings.classify_model)
+        try:
+            ollama.check_ready(models)
+        except OllamaUnavailable as exc:
+            typer.secho(f"Ollama not ready:\n{exc}", fg=typer.colors.RED, err=True)
+            raise typer.Exit(code=1) from exc
+        with HttpFetcher(settings.fetch) as fetcher:
+            result = Enricher(ctx.config, ctx.conn, ollama, None if no_kev else fetcher).run(
+                backlog=limit,
+                reclassify=reclassify,
+                recluster=recluster,
+                classify=not no_classify,
+            )
+    color = typer.colors.GREEN if result.status == "success" else typer.colors.YELLOW
+    kev = {True: f"ok ({result.kev_entries} entries)", False: "failed, kept stored copy"}.get(
+        result.kev_ok, "skipped"
+    )
+    classified = (
+        "classification skipped"
+        if no_classify
+        else f"{result.classified} classified ({result.classify_failed} failed,"
+        f" {result.classify_remaining} left)"
+    )
+    typer.secho(
+        f"{result.status}: KEV {kev}, {result.embedded} embedded, {classified},"
+        f" {result.clustered} clustered.",
+        fg=color,
+    )
+    for error in result.errors:
+        typer.echo(f"  {error}")
+
+
+# --------------------------------------------------------------------------- #
+# dashboard
+# --------------------------------------------------------------------------- #
+
+
+@app.command()
+def dashboard(
+    port: Annotated[int | None, typer.Option("--port", "-p", help="Port to listen on.")] = None,
+    no_open: Annotated[
+        bool, typer.Option("--no-open", help="Do not open the browser.")
+    ] = False,
+    config_dir: ConfigDir = DEFAULT_CONFIG_DIR,
+) -> None:
+    """Serve the trends dashboard on localhost until Ctrl-C."""
+    from .dashboard.server import serve
+
+    ctx = _bootstrap(config_dir, quiet=True)
+    ctx.conn.close()
+    analytics = ctx.config.settings.analytics
+    serve(
+        ctx.config,
+        host=analytics.dashboard_host,
+        port=port or analytics.dashboard_port,
+        open_browser=not no_open,
+    )
 
 
 # --------------------------------------------------------------------------- #

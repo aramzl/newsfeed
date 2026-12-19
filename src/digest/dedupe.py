@@ -145,7 +145,15 @@ def title_similarity(left: str, right: str) -> float:
 
 def is_near_duplicate(title: str, others: list[str], threshold: float = 0.7) -> bool:
     """True if ``title`` overlaps any of ``others`` at or above ``threshold``."""
-    return any(title_similarity(title, other) >= threshold for other in others)
+    return near_duplicate_of(title, others, threshold) is not None
+
+
+def near_duplicate_of(title: str, others: list[str], threshold: float = 0.7) -> str | None:
+    """The first of ``others`` that ``title`` overlaps at or above ``threshold``."""
+    for other in others:
+        if title_similarity(title, other) >= threshold:
+            return other
+    return None
 
 
 def content_hash(text: str) -> str:

@@ -4,15 +4,21 @@ A personal daily news digest that runs entirely on your Mac. It pulls articles
 from the RSS feeds and websites you configure, picks the ones that match
 interests you describe in plain English, summarizes each in two or three
 sentences with a local Ollama model, stores everything in SQLite, and sends you
-the result over iMessage at 6:00 AM.
+the result over iMessage at 6:00 AM. After the digest is sent, every stored
+article is classified (domain, attack layer, attacker action, severity, who is
+affected) so a local dashboard can show security trends over time.
 
-Nothing leaves the machine except the HTTP requests that fetch the articles.
+Nothing leaves the machine except the HTTP requests that fetch the articles
+and the CISA Known Exploited Vulnerabilities catalog.
 
 ```
 feeds.yaml ─┐
             ├─> fetch ─> dedupe ─> extract ─> score ─> summarize ─> SQLite ─> iMessage
-criteria.md ┘                                   ↑
-                                      your past good/bad ratings
+criteria.md ┘     │                             ↑                     │
+                  │                   your past good/bad ratings      │  after delivery:
+              sightings log                                           └─> CISA KEV, classify,
+           (every item seen)                                              embed, cluster
+                                                                          ─> `digest dashboard`
 ```
 
 ## Prerequisites
@@ -20,8 +26,8 @@ criteria.md ┘                                   ↑
 | Requirement | Notes |
 |---|---|
 | macOS | Apple Silicon; the iMessage notifier uses the `shortcuts` CLI |
-| Python ≥ 3.11 | installed for you by `uv` |
-| [uv](https://docs.astral.sh/uv/) | `brew install uv` |
+| [mise](https://mise.jdx.dev/) | `brew install mise`; installs Python 3.11 and uv from `mise.toml` |
+| Python ≥ 3.11, [uv](https://docs.astral.sh/uv/) | installed for you by mise (or `brew install uv` without it) |
 | [Ollama](https://ollama.com/) | running locally on port 11434 |
 
 Pull the models named in `config/settings.yaml`. With the defaults shipped here:
@@ -40,13 +46,37 @@ exactly which `ollama pull` to run.
 
 ## Setup
 
+With [mise](https://mise.jdx.dev/) (recommended):
+
+```bash
+cd ~/projects/newsfeed
+mise trust && mise install   # Python 3.11 + uv, pinned in mise.toml
+mise run setup               # creates .venv and installs the project into it
+```
+
+mise activates `.venv` whenever you are in this directory (with
+`eval "$(mise activate zsh)"` in your `~/.zshrc`), so `digest` works directly.
+`mise tasks` lists the shortcuts:
+
+| Task | Runs |
+|---|---|
+| `mise run dashboard` | `digest dashboard` — the trends dashboard |
+| `mise run run` / `mise run dry-run` | `digest run` / `digest run --dry-run` |
+| `mise run enrich` | `digest enrich --limit 200` — catch up on the classification backlog |
+| `mise run backfill` | `caffeinate -i digest enrich` — classify everything, Mac kept awake |
+| `mise run status` | `digest status` |
+| `mise run test` / `mise run lint` | pytest / ruff |
+
+Without mise:
+
 ```bash
 cd ~/projects/newsfeed
 uv venv --python 3.11
 uv pip install -e ".[dev]"
 ```
 
-That puts the `digest` command in `.venv/bin/digest`. Check your sources work:
+Either way the `digest` command lands in `.venv/bin/digest`, the path the
+launchd agent uses. Check your sources work:
 
 ```bash
 .venv/bin/digest sources test
@@ -467,6 +497,168 @@ Ratings are stored in SQLite and never expire, so the signal keeps sharpening.
 The rating API is transport-agnostic: rating by replying to the iMessage could
 be added later without changing how any of this works.
 
+## Analytics and the dashboard
+
+### Seeing the dashboard
+
+```bash
+mise run dashboard            # or: digest dashboard
+digest dashboard --port 9000  # another port
+digest dashboard --no-open    # don't open the browser
+```
+
+This serves the dashboard at **http://localhost:8765** and opens it. It runs only
+while the command runs: press **Ctrl-C** and it is gone. It reads the database
+live, so it always shows the latest run without any rebuild. It binds to
+127.0.0.1 only, opens the database read-only, and refuses requests whose `Host`
+is not local. Charts are hand-drawn SVG with no CDN or external scripts, so the
+page works offline.
+
+**Controls, in one row at the top, apply to every view:**
+
+- time range: 24h / 7d / 30d / 90d / 1y / All, or a custom from–to
+- grain: day or week (auto switches to weeks past about two months)
+- domain, severity, attack layer and source, plus an *Exploited only* switch
+- click any bar, heat-map cell, entity or label to add it as a filter chip;
+  chips stack and each has a ✕
+
+The filter state lives in the URL (`#days=7&severity=critical&label=attack_layers:supply_chain`),
+so a view can be bookmarked. Add `&theme=light` or `&theme=dark` to force a
+theme; the **Theme** button toggles it and remembers the choice.
+
+| View | Answers |
+|---|---|
+| **Overview** | Headline counts against the previous period of the same length (articles, security share, critical, high, exploited, CVEs, affected organizations, distinct stories); articles per day by severity; attack layers over time and against the previous period; the critical / high / exploited feed |
+| **Threats** | Attack layer × attacker action heat map; actions over time; impacts, actions and article types against the previous period; threat actors; malware |
+| **Who's affected** | Affected organizations, vendors, products, reporters, sectors and regions, each with story count and worst severity |
+| **Stories & CVEs** | Stories covered by several sources (embedding clusters, with total sightings); CVE tracker with CVSS, KEV status, ransomware use and date added |
+| **Topics** | Domains over time (security / identity / AI agents / PQC / quantum); top topic tags; most-mentioned organizations; articles per source |
+| **Search** | Keyword search over the full text (SQLite FTS5), or *similar meaning*: your query is embedded with Ollama and articles ranked by cosine similarity. Also an entity finder for companies, CVEs and actors |
+| **SQL** | A read-only SQL console (one statement, 1,000 rows, 5 s) with saved queries |
+| **Pipeline** | Runs with wall time and enrichment status; per-source volume and failures; what happened to every fetched item; CISA KEV refresh status; classification backlog |
+
+Click any article to open a side panel with its summary, labels, entities, the
+digest score, every source that carried it, the other articles in its story,
+and the most similar articles overall.
+
+### What happens after delivery
+
+`digest run` sends the digest **first**, then any failure alert, and only then
+enriches. Enrichment never delays the digest and never fails the run. Its steps
+run in this order, and a failing step doesn't stop the later ones:
+
+1. **CISA KEV refresh.** The Known Exploited Vulnerabilities catalog is downloaded
+   and checked: valid JSON, a `vulnerabilities` list, well-formed CVE ids, and no
+   fewer than 90% of the entries already stored. If anything fails (network, HTTP
+   status, garbage, a truncated file) the refresh **stops and changes nothing**.
+   The failure is recorded in `kev_refreshes` and shown on the Pipeline tab, and
+   the next run tries again. Everything else works with the catalog already
+   stored. Entries are only ever upserted, so a bad download can't delete
+   anything.
+2. **Embeddings.** Any article without a current embedding is embedded
+   (`nomic-embed-text` with its `search_document:` task prefix).
+3. **Classification.** This run's new articles, plus up to `backlog_per_run` (25)
+   older unclassified ones, are classified into `config/taxonomy.yaml`. After 3
+   consecutive failures (Ollama down, for example) the step stops and the next
+   run resumes where it left off.
+4. **Story clustering.** Each article joins the story of its most similar
+   earlier article within 7 days when cosine similarity is at least 0.87. Below
+   that it starts its own story.
+
+Measured on this Mac: classification takes about **5 s for a headline-only
+item and about 9 s with full text**. A typical run of ~130 new articles adds
+about **15 minutes** after the digest has gone out. `digest run --skip-enrich`
+skips it.
+
+### Classifying the backlog
+
+Articles stored before this feature, or skipped while Ollama was down, are
+classified gradually by the daily run. To catch up in one go:
+
+```bash
+mise run backfill               # caffeinate -i digest enrich (all of it; ~7 s each)
+digest enrich --limit 500       # the newest 500 unclassified
+digest enrich --no-classify     # only KEV, embeddings and clusters
+digest enrich --recluster       # rebuild every story after changing cluster_threshold
+digest enrich --reclassify      # redo articles from an older taxonomy version
+```
+
+Everything is committed article by article, so Ctrl-C is safe and a rerun
+continues. 8,000 articles take about 16 hours, so run it overnight. It shares
+Ollama with the 05:35 run, so avoid running both at once.
+
+### The classification schema
+
+`config/taxonomy.yaml` defines closed vocabularies. The model is held to them
+by Ollama structured output (a JSON schema), and anything else is folded into
+`other` or dropped. The vocabulary borrows from VERIS (actor / action / asset /
+attribute), MITRE ATT&CK tactics, STIX 2.1 entity types and the CVSS severity
+bands.
+
+| Facet | Values |
+|---|---|
+| `domain` | security, identity_iam, ai_agents, pqc, quantum, other |
+| `article_type` | vuln_disclosure, active_exploitation, breach_incident, threat_research, advisory, patch_release, standard_spec, policy_regulation, research, product_vendor, business_funding, opinion |
+| `attack_layers` (multi) | network, web_app, software, supply_chain, identity_auth, cloud_infra, endpoint_os, mobile, hardware_firmware, ai_ml, ot_iot, human_social, cryptography, data |
+| `actions` (multi) | exploitation, initial_access, credential_theft, phishing_social, malware, ransomware, data_exfiltration, priv_escalation, persistence_backdoor, lateral_movement, ddos, supply_chain_compromise, prompt_injection, misconfiguration, espionage, fraud |
+| `impacts` (multi) | rce, auth_bypass, data_breach, account_takeover, info_disclosure, dos, financial_loss, operational_disruption, privacy |
+| `sectors` (multi) | government, finance, healthcare, technology, telecom, retail, education, energy_utilities, manufacturing, transportation, media, consumer |
+| `severity` | critical, high, medium, low, info |
+| `exploited_in_wild`, `patch_available` | yes, no, unknown |
+
+The model also extracts entities: organizations with a role (affected, vendor,
+attacker, reporter, regulator, mentioned), products, threat actors with a type
+(nation_state, cybercrime, ransomware_group, hacktivist, insider), malware,
+regions, and up to five free topic tags.
+
+**CVE ids and CVSS scores come from regular expressions, not the model.** A
+stated CVSS raises severity to its band (≥ 9.0 critical, ≥ 7.0 high), and
+"exploited in the wild" means at least high. A CVE that is on the CISA KEV list
+marks the article exploited and at least high, even for articles stored before
+CISA added it, because the `article_facts` view joins KEV live.
+
+Organization names are matched ignoring case, punctuation and suffixes like
+Inc/Corp/Ltd. The `aliases:` block at the end of `taxonomy.yaml` folds real
+aliases together (`MSRC` → Microsoft, `AWS` → Amazon Web Services).
+
+Edit the taxonomy freely. When you change what a facet means, bump `version`
+and run `digest enrich --reclassify`.
+
+### Where the data lives, and why SQLite
+
+Everything stays in the one SQLite file at
+`~/.local/share/news-digest/digest.db`, now about 70 MB for 8,000 articles.
+That projects to roughly 400 MB a year. The alternatives were considered and
+rejected:
+
+- **Elasticsearch / OpenSearch:** a permanent Java server with 1–2 GB of RAM,
+  for scale this corpus will never reach. SQLite FTS5 covers keyword search.
+- **A document store (MongoDB etc.):** no gain over SQLite's JSON support, and
+  the "who's affected" views need joins.
+- **A vector database (Chroma, LanceDB, Qdrant):** unnecessary below roughly a
+  million vectors. Exact brute-force cosine over every 768-dimension vector
+  takes a few milliseconds of numpy (`analytics/vectors.py`) and needs no index
+  to keep in sync. `sqlite-vec` would be the next step past about 500k articles.
+- **Grafana:** a resident server with a third-party SQLite plugin and JSON
+  panel files, and it can't embed a search query, so semantic search would be
+  impossible.
+
+New tables from `migrations/003_analytics.sql`:
+
+| Table | Holds |
+|---|---|
+| `sightings` | one row per (URL, source) **ever fetched**, with first/last seen, times seen, and what happened to it: stored, stale, duplicate_url, duplicate_title, near_duplicate, no_text, extract_error. Duplicates point at the article they duplicate, which is how cross-source coverage is counted. Articles stored before this table existed show as `backfilled` |
+| `classifications` | single-valued facets, CVSS and the model's raw JSON |
+| `article_labels` | multi-valued facets and topics, one row per value |
+| `entities`, `article_entities` | organizations, products, actors, malware, regions and CVEs, with the role per article |
+| `kev`, `kev_refreshes` | the CISA catalog and every refresh attempt |
+| `article_clusters` | the story each article belongs to |
+| `articles_fts` | the full-text index, kept in sync by triggers |
+| `article_facts` (view) | one row per article with everything the dashboard filters on, KEV applied |
+
+`articles.event_at` (UTC) is the article's published time, or its fetch time
+when it has none or a future one. All time ranges use it.
+
 ## Commands
 
 The examples above call `.venv/bin/digest` explicitly. To type plain `digest`
@@ -493,6 +685,12 @@ absolutely, independent of the working directory.
 | `digest show --date 2026-10-02` | re-display a past digest |
 | `digest sources test` | fetch each source once, report OK/fail |
 | `digest sources test --all` | include disabled sources |
+| `digest run --skip-enrich` | deliver the digest but skip classification, KEV and clustering |
+| `digest dashboard` | serve the dashboard on localhost:8765 until Ctrl-C |
+| `digest enrich` | classify the whole backlog, refresh KEV, embeddings and clusters |
+| `digest enrich --limit N` | only the newest N unclassified articles |
+| `digest enrich --no-classify` | KEV, embeddings and clusters only |
+| `digest enrich --recluster` / `--reclassify` | rebuild stories / redo old taxonomy versions |
 
 Every command takes `--config DIR` if you keep config elsewhere.
 
@@ -540,7 +738,7 @@ article was kept or dropped and why.
 ## Development
 
 ```bash
-.venv/bin/python -m pytest -q      # 318 tests, no network, Ollama mocked
+.venv/bin/python -m pytest -q      # 391 tests, no network, Ollama mocked
 .venv/bin/python -m ruff check .
 ```
 
@@ -561,7 +759,12 @@ src/digest/
 ├── summarize.py    # the summary prompt
 ├── render.py       # digest formatting and message splitting
 ├── timing.py       # per-stage timings, totals and drift
-├── pipeline.py     # one run, start to finish
+├── pipeline.py     # one run, start to finish, plus the sightings log
+├── taxonomy.py     # config/taxonomy.yaml: facets, aliases, entity keys
+├── classify.py     # classification prompt, JSON schema, validation, CVE/CVSS regexes
+├── analytics/      # after delivery: enrich.py (orchestration), kev.py, store.py,
+│                   #   vectors.py (vector index, semantic search, story clusters)
+├── dashboard/      # server.py (localhost JSON API), queries.py, static/ (HTML/JS/CSS)
 └── notify/         # Notifier protocol: imessage, console, disabled
 migrations/         # numbered .sql, applied on startup
 ```

@@ -1,0 +1,157 @@
+# Classification vocabulary for every stored article.
+#
+# Each article is classified once by the scoring model into the facets below.
+# The model is constrained to these values (Ollama structured output), so the
+# dashboard can count them reliably. Anything that does not fit becomes `other`.
+#
+# Editing: add or rename values freely. Bump `version` when you change the
+# meaning of a facet, then run `digest classify --reclassify` to redo old
+# articles (runs ~5s per article; leave it overnight for a large backlog).
+#
+# Sources the vocabulary borrows from:
+#   - VERIS (Verizon DBIR): actor / action / asset / attribute
+#   - MITRE ATT&CK enterprise tactics, for `actions`
+#   - STIX 2.1 entity types: threat-actor, malware, vulnerability, identity
+#   - CVSS v3/v4 qualitative bands, for `severity`
+
+version: 1
+
+facets:
+  domain:
+    description: The field the article belongs to.
+    multi: false
+    values:
+      security: Vulnerabilities, attacks, breaches, threat research, defensive security
+      identity_iam: Authentication, authorization, OAuth/OIDC, passkeys, IAM products
+      ai_agents: AI agents, LLM tooling, MCP, agent identity and AI security
+      pqc: Post-quantum cryptography, crypto agility, migration
+      quantum: Quantum computing hardware, algorithms, companies, markets
+      other: None of the above
+
+  article_type:
+    description: What kind of article it is.
+    multi: false
+    values:
+      vuln_disclosure: A newly disclosed vulnerability, not (yet) known exploited
+      active_exploitation: A vulnerability or technique being exploited in the wild
+      breach_incident: A specific organization was breached, leaked data or had an outage
+      threat_research: Analysis of a threat actor, campaign, malware family or technique
+      advisory: A government or vendor security advisory or alert
+      patch_release: A patch, fixed release or security update
+      standard_spec: A standard, RFC, spec or protocol change
+      policy_regulation: Law, regulation, government policy, sanctions, arrests
+      research: Academic or technical research, benchmarks, papers, milestones
+      product_vendor: Product launch, feature or vendor announcement
+      business_funding: Funding, earnings, stock, M&A, contracts, partnerships
+      opinion: Opinion, commentary, explainer or tutorial
+      other: None of the above
+
+  attack_layers:
+    description: Which layer of the stack is attacked or affected. Empty if not a security story.
+    multi: true
+    values:
+      network: Network devices, VPNs, firewalls, routers, protocols, DNS, DDoS
+      web_app: Websites and web applications, web APIs, browsers
+      software: Application or OS software flaws in a specific product
+      supply_chain: Dependencies, packages (npm/PyPI), CI/CD, build systems, third-party vendors
+      identity_auth: Credentials, SSO, OAuth tokens, MFA, session hijack, IAM misconfig
+      cloud_infra: Cloud accounts, SaaS, containers, Kubernetes, storage buckets
+      endpoint_os: Windows/macOS/Linux endpoints, drivers, EDR
+      mobile: Android, iOS, mobile apps
+      hardware_firmware: CPUs, firmware, BIOS, side channels, physical devices
+      ai_ml: LLMs, AI agents, model supply chain, prompt injection
+      ot_iot: Industrial control systems, IoT, embedded devices
+      human_social: Phishing, social engineering, insiders, fake job interviews
+      cryptography: Broken or weak cryptography, quantum threat to crypto, key management
+      data: Databases, data stores, exposed or leaked data
+
+  actions:
+    description: What the attacker did or could do. Empty if not a security story.
+    multi: true
+    values:
+      exploitation: Exploiting a vulnerability
+      initial_access: Gaining a foothold
+      credential_theft: Stealing credentials, tokens, keys or session cookies
+      phishing_social: Phishing, vishing, social engineering
+      malware: Deploying malware, infostealers, loaders, RATs
+      ransomware: Ransomware or extortion
+      data_exfiltration: Stealing or leaking data
+      priv_escalation: Privilege escalation, admin takeover
+      persistence_backdoor: Backdoors, persistence, implants
+      lateral_movement: Moving through a network
+      ddos: Denial of service
+      supply_chain_compromise: Compromising a dependency, vendor or build pipeline
+      prompt_injection: Prompt injection or jailbreaks against AI systems
+      misconfiguration: Exposure caused by misconfiguration
+      espionage: Spying or intelligence gathering
+      fraud: Financial fraud, scams, crypto theft
+
+  impacts:
+    description: The consequence. Empty if not a security story.
+    multi: true
+    values:
+      rce: Remote code execution
+      auth_bypass: Authentication or authorization bypass
+      data_breach: Personal or customer data exposed
+      account_takeover: User or admin accounts taken over
+      info_disclosure: Sensitive information disclosed (non-personal)
+      dos: Availability lost
+      financial_loss: Money lost or stolen
+      operational_disruption: Business operations disrupted
+      privacy: Privacy harm or surveillance
+
+  sectors:
+    description: Sectors of the affected organizations, when stated.
+    multi: true
+    values:
+      government: Government, public sector, defense
+      finance: Banking, payments, insurance, crypto exchanges
+      healthcare: Hospitals, pharma, health insurers
+      technology: Software, SaaS, cloud, hardware vendors
+      telecom: Telecom and ISPs
+      retail: Retail and e-commerce
+      education: Schools and universities
+      energy_utilities: Energy, water, utilities
+      manufacturing: Manufacturing and industrial
+      transportation: Airlines, logistics, automotive
+      media: Media and entertainment
+      consumer: End users and consumers broadly
+
+  severity:
+    description: How serious the issue is for defenders.
+    multi: false
+    values:
+      critical: Exploited in the wild, pre-auth RCE, CVSS >= 9, or a major breach of many people
+      high: Serious and actionable — CVSS 7–8.9, auth bypass, notable breach
+      medium: Real but limited — needs preconditions, small scope
+      low: Minor, theoretical, or hardening advice
+      info: Not a security issue (news, research, business, standards)
+
+  exploited_in_wild:
+    description: Whether the article says it is exploited in the wild.
+    multi: false
+    values:
+      "yes": The article says it is exploited
+      "no": The article says it is not exploited
+      unknown: Not stated
+
+  patch_available:
+    description: Whether a fix or patch exists, per the article.
+    multi: false
+    values:
+      "yes": A patch, fix or mitigation is available
+      "no": No patch yet
+      unknown: Not stated
+
+# Organization names that should be counted as one. Keys are the name kept;
+# values are the spellings folded into it. Matching ignores case, punctuation
+# and suffixes like Inc/Corp/Ltd, so only real aliases need listing.
+aliases:
+  Microsoft: [MSFT, Microsoft Security Response Center, MSRC]
+  Google: [Alphabet, Google Cloud, Google Quantum AI, Google Threat Intelligence Group, GTIG]
+  Amazon Web Services: [AWS, Amazon]
+  Meta: [Facebook]
+  CISA: [Cybersecurity and Infrastructure Security Agency]
+  IBM: [IBM Quantum]
+  Cloudflare: []
+  Fortinet: [FortiGuard]

@@ -1,0 +1,46 @@
+# Toolchain and tasks for news-digest. `mise install` once, then `mise run <task>`.
+# The virtualenv stays at .venv, so the launchd agent's absolute path keeps working.
+
+[tools]
+python = "3.11"
+uv = "latest"
+
+[env]
+# Creates .venv on first use and activates it in this directory.
+_.python.venv = { path = ".venv", create = true }
+
+[tasks.setup]
+description = "Install the project and dev dependencies into .venv"
+run = "uv pip install -e '.[dev]'"
+
+[tasks.test]
+description = "Run the test suite"
+run = "pytest -q"
+
+[tasks.lint]
+description = "Lint with ruff"
+run = "ruff check src tests"
+
+[tasks.run]
+description = "Full run: fetch, score, summarize, deliver, then enrich"
+run = "digest run"
+
+[tasks.dry-run]
+description = "Full run that prints the digest instead of sending it"
+run = "digest run --dry-run"
+
+[tasks.dashboard]
+description = "Open the trends dashboard on http://localhost:8765 (Ctrl-C to stop)"
+run = "digest dashboard"
+
+[tasks.enrich]
+description = "Refresh CISA KEV, embeddings and clusters; classify up to 200 backlog articles"
+run = "digest enrich --limit 200"
+
+[tasks.backfill]
+description = "Classify every unclassified article (~7s each; resumable, safe to Ctrl-C)"
+run = "caffeinate -i digest enrich"
+
+[tasks.status]
+description = "Recent runs and failures"
+run = "digest status"

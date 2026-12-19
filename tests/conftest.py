@@ -105,8 +105,16 @@ def ollama_transport(
     reason: str = "on topic",
     summary: str = "A short factual summary. It has two sentences.",
     embedding: list[float] | None = None,
+    classification: dict | None = None,
+    calls: list | None = None,
 ) -> httpx.MockTransport:
-    """A stub Ollama server covering /api/tags, /api/generate and /api/embed."""
+    """A stub Ollama server covering /api/tags, /api/generate and /api/embed.
+
+    A request whose ``format`` is a JSON schema (structured output) is a
+    classification and gets ``classification``. ``calls`` records the kind of
+    every request, in order.
+    """
+    classification = classification if classification is not None else CLASSIFICATION
     models = models or ["test-scorer:latest", "test-summarizer:latest", "test-embedder:latest"]
     embedding = embedding or [0.1, 0.2, 0.3, 0.4]
 
@@ -114,9 +122,17 @@ def ollama_transport(
         if request.url.path == "/api/tags":
             return httpx.Response(200, json={"models": [{"name": m} for m in models]})
         if request.url.path == "/api/embed":
+            if calls is not None:
+                calls.append("embed")
             return httpx.Response(200, json={"embeddings": [embedding]})
         if request.url.path == "/api/generate":
             payload = json.loads(request.content)
+            if isinstance(payload.get("format"), dict):
+                if calls is not None:
+                    calls.append("classify")
+                return httpx.Response(200, json={"response": json.dumps(classification)})
+            if calls is not None:
+                calls.append("score" if payload.get("format") == "json" else "summarize")
             if payload.get("format") == "json":
                 body = json.dumps({"score": score, "reason": reason})
             else:
@@ -125,6 +141,34 @@ def ollama_transport(
         return httpx.Response(404, json={"error": "not found"})
 
     return httpx.MockTransport(handler)
+
+
+CLASSIFICATION: dict = {
+    "domain": "security",
+    "article_type": "active_exploitation",
+    "attack_layers": ["network", "identity_auth"],
+    "actions": ["exploitation"],
+    "impacts": ["rce"],
+    "sectors": ["technology"],
+    "severity": "high",
+    "exploited_in_wild": "yes",
+    "patch_available": "yes",
+    "organizations": [{"name": "Fortinet Inc.", "role": "vendor"},
+                      {"name": "Acme Corp", "role": "affected"}],
+    "products": ["Fortinet FortiWeb"],
+    "threat_actors": [{"name": "Volt Typhoon", "type": "nation_state"}],
+    "malware": [],
+    "regions": ["United States"],
+    "topics": ["edge devices"],
+}
+
+SHIPPED_TAXONOMY = Path(__file__).resolve().parents[1] / "config" / "taxonomy.yaml"
+
+
+def with_taxonomy(config_dir: Path) -> Path:
+    """Copy the shipped taxonomy into a test config directory."""
+    (config_dir / "taxonomy.yaml").write_text(SHIPPED_TAXONOMY.read_text())
+    return config_dir
 
 
 FEED_XML = """<?xml version="1.0"?>

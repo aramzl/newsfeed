@@ -31,6 +31,11 @@ TITLE_DUP_THRESHOLD = 0.7
 EMBED_CHARS = 2000
 
 
+def embedding_payload(prefix: str, title: str, text: str) -> str:
+    """What gets embedded for an article. Shared with the re-embed backfill."""
+    return f"{prefix}{title}\n\n{text[:EMBED_CHARS]}"
+
+
 @dataclass
 class RunOutcome:
     run_id: int
@@ -39,6 +44,8 @@ class RunOutcome:
     items: list[DigestItem] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
     messages: list[str] = field(default_factory=list)
+    # Articles stored by this run, for post-delivery enrichment.
+    article_ids: list[int] = field(default_factory=list)
 
 
 class DigestPipeline:
@@ -60,6 +67,7 @@ class DigestPipeline:
         self._settings = config.settings
         self._sources_by_name = {source.name: source for source in config.sources}
         self._timer = RunTimer()
+        self._sightings: dict[tuple[str, str], dict] = {}
         self._preferences = PreferenceStore(
             conn,
             embedding_model=self._settings.ollama.embedding_model,
@@ -128,32 +136,87 @@ class DigestPipeline:
 
         kept: list[FetchedItem] = []
         for item in items:
-            if not self._within_lookback(item):
-                log.debug("Dropping %s: outside the lookback window", item.url)
-                continue
-
             normalized = dedupe.normalize_url(item.url)
             if not normalized:
                 log.debug("Dropping item with unusable URL %r", item.url)
                 continue
+
+            if not self._within_lookback(item):
+                log.debug("Dropping %s: outside the lookback window", item.url)
+                self._sight(item, normalized, "stale", ("url", normalized))
+                continue
             if normalized in seen_urls:
                 log.debug("Dropping %s: already in the database", normalized)
+                self._sight(item, normalized, "duplicate_url", ("url", normalized))
                 continue
 
             fingerprint = dedupe.title_fingerprint(item.title)
             if fingerprint in seen_fingerprints:
                 log.debug("Dropping %s: identical title already seen", item.title)
+                self._sight(item, normalized, "duplicate_title", ("fingerprint", fingerprint))
                 continue
-            if dedupe.is_near_duplicate(item.title, recent_titles, TITLE_DUP_THRESHOLD):
+            match = dedupe.near_duplicate_of(item.title, recent_titles, TITLE_DUP_THRESHOLD)
+            if match is not None:
                 log.debug("Dropping %s: near-duplicate title", item.title)
+                self._sight(item, normalized, "near_duplicate", ("title", match))
                 continue
 
             seen_urls.add(normalized)
             seen_fingerprints.add(fingerprint)
             recent_titles.append(item.title)
             kept.append(item)
+            # Outcome is settled once extraction has been tried.
+            self._sight(item, normalized, "no_text", ("url", normalized))
 
         return kept
+
+    # ------------------------------------------------------------------ #
+    # sightings
+    # ------------------------------------------------------------------ #
+
+    def _sight(
+        self, item: FetchedItem, normalized: str, outcome: str, match: tuple[str, str]
+    ) -> None:
+        key = (normalized, item.source_name)
+        if key in self._sightings:
+            return  # listed twice in one fetch: the first decision stands
+        self._sightings[key] = {
+            "url_normalized": normalized,
+            "source_name": item.source_name,
+            "url_original": item.url,
+            "title": item.title,
+            "published_at": item.published_at.isoformat() if item.published_at else None,
+            "outcome": outcome,
+            "match": match,
+        }
+
+    def _settle_sighting(self, item: FetchedItem, outcome: str) -> None:
+        entry = self._sightings.get((dedupe.normalize_url(item.url), item.source_name))
+        if entry is not None:
+            entry["outcome"] = outcome
+
+    def _record_sightings(self, run_id: int) -> None:
+        """Log every fetched item. Never fails the run: it is bookkeeping."""
+        if not self._sightings:
+            return
+        try:
+            rows = list(self._sightings.values())
+            by_url, by_fingerprint, by_title = db.article_ids_by(
+                self._conn,
+                urls={r["match"][1] for r in rows if r["match"][0] == "url"},
+                fingerprints={r["match"][1] for r in rows if r["match"][0] == "fingerprint"},
+                titles={r["match"][1] for r in rows if r["match"][0] == "title"},
+            )
+            lookup = {"url": by_url, "fingerprint": by_fingerprint, "title": by_title}
+            for row in rows:
+                kind, key = row.pop("match")
+                row["article_id"] = lookup[kind].get(key)
+            db.record_sightings(self._conn, run_id, rows)
+            log.info("Recorded %d sighting(s)", len(rows))
+        except Exception:
+            log.exception("Recording sightings failed")
+        finally:
+            self._sightings = {}
 
     def _store_new_articles(
         self, items: list[FetchedItem], errors: list[str]
@@ -182,6 +245,7 @@ class DigestPipeline:
             except Exception as exc:
                 log.exception("Extraction failed for %s", item.url)
                 errors.append(f"extract {item.url}: {exc}")
+                self._settle_sighting(item, "extract_error")
                 continue
             if not text:
                 continue
@@ -199,6 +263,7 @@ class DigestPipeline:
                 extracted_text=text,
                 content_hash=dedupe.content_hash(text),
             )
+            self._settle_sighting(item, "stored")
             articles.append(
                 Article(
                     id=article_id,
@@ -216,7 +281,9 @@ class DigestPipeline:
 
     def _embed(self, article: Article) -> np.ndarray | None:
         """Embed and store one article; ``None`` if the embedding call fails."""
-        payload = f"{article.title}\n\n{article.text[:EMBED_CHARS]}"
+        payload = embedding_payload(
+            self._settings.ollama.embedding_document_prefix, article.title, article.text
+        )
         try:
             with self._timer.time("embed"):
                 vector = self._ollama.embed(self._settings.ollama.embedding_model, payload)
@@ -231,6 +298,7 @@ class DigestPipeline:
             self._settings.ollama.embedding_model,
             vector_to_blob(array),
             array.size,
+            prefix=self._settings.ollama.embedding_document_prefix,
         )
         return array
 
@@ -402,6 +470,7 @@ class DigestPipeline:
             with self._timer.time("phase:extract") as phase:
                 articles = self._store_new_articles(fresh, errors)
             counts.new = len(articles)
+            self._record_sightings(run_id)
             log.info("PHASE extract: %d new articles with usable text in %.1fs",
                      counts.new, phase.seconds)
 
@@ -466,6 +535,7 @@ class DigestPipeline:
             items=items,
             errors=errors,
             messages=messages,
+            article_ids=[article.id for article in articles],
         )
 
     def _log_timings(self) -> None:

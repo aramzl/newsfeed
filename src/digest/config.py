@@ -13,6 +13,8 @@ from typing import Any, Literal
 
 import yaml
 
+from .taxonomy import Taxonomy, TaxonomyError, parse_taxonomy
+
 SourceType = Literal["rss", "website"]
 NotifierName = Literal["imessage", "console", "disabled"]
 
@@ -33,6 +35,9 @@ class OllamaSettings:
     embedding_model: str
     timeout_seconds: float
     max_retries: int
+    # Task prefixes some embedding models expect (nomic-embed-text does).
+    embedding_document_prefix: str = ""
+    embedding_query_prefix: str = ""
 
     @property
     def required_models(self) -> list[str]:
@@ -94,6 +99,32 @@ class LoggingSettings:
 
 
 @dataclass(frozen=True)
+class KevSettings:
+    enabled: bool = True
+    url: str = (
+        "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"
+    )
+    # cisa.gov 403s unrecognised agents; see the CISA source in feeds.yaml.
+    user_agent: str | None = "python-httpx/0.28.1"
+    # A download with fewer entries than this fraction of the stored catalog is
+    # treated as truncated and ignored.
+    min_fraction: float = 0.9
+
+
+@dataclass(frozen=True)
+class AnalyticsSettings:
+    enabled: bool = True
+    classify_model: str | None = None      # defaults to ollama.scoring_model
+    classify_text_chars: int = 3000
+    backlog_per_run: int = 25              # unclassified older articles per daily run
+    cluster_threshold: float = 0.87
+    cluster_window_days: int = 7
+    dashboard_host: str = "127.0.0.1"
+    dashboard_port: int = 8765
+    kev: KevSettings = field(default_factory=KevSettings)
+
+
+@dataclass(frozen=True)
 class Settings:
     ollama: OllamaSettings
     selection: SelectionSettings
@@ -102,6 +133,11 @@ class Settings:
     notifications: NotificationSettings
     logging: LoggingSettings
     database_path: Path
+    analytics: AnalyticsSettings = field(default_factory=AnalyticsSettings)
+
+    @property
+    def classify_model(self) -> str:
+        return self.analytics.classify_model or self.ollama.scoring_model
 
 
 @dataclass(frozen=True)
@@ -125,6 +161,8 @@ class Config:
     sources: list[Source]
     criteria: str
     config_dir: Path
+    # None when config/taxonomy.yaml is absent: classification is then skipped.
+    taxonomy: Taxonomy | None = None
 
     @property
     def enabled_sources(self) -> list[Source]:
@@ -225,13 +263,87 @@ def _parse_ollama(raw: dict[str, Any]) -> OllamaSettings:
     host = _as_str(section, "host", where)
     if not host.startswith(("http://", "https://")):
         raise ConfigError(f"{where}.host: must start with http:// or https://, got {host!r}")
+    embedding_model = _as_str(section, "embedding_model", where)
+    is_nomic = embedding_model.startswith("nomic-embed")
     return OllamaSettings(
         host=host.rstrip("/"),
         scoring_model=_as_str(section, "scoring_model", where),
         summary_model=_as_str(section, "summary_model", where),
-        embedding_model=_as_str(section, "embedding_model", where),
+        embedding_model=embedding_model,
         timeout_seconds=_as_float(section, "timeout_seconds", where, minimum=1),
         max_retries=_as_int(section, "max_retries", where, minimum=0, maximum=10),
+        embedding_document_prefix=_optional_str(
+            section, "embedding_document_prefix", "search_document: " if is_nomic else ""
+        ),
+        embedding_query_prefix=_optional_str(
+            section, "embedding_query_prefix", "search_query: " if is_nomic else ""
+        ),
+    )
+
+
+def _optional_str(section: dict[str, Any], key: str, default: str) -> str:
+    value = section.get(key, default)
+    if value is None:
+        return ""
+    if not isinstance(value, str):
+        raise ConfigError(f"settings.yaml: {key}: expected a string, got {value!r}")
+    return value
+
+
+def _with_default(section: dict[str, Any], key: str, default: Any) -> dict[str, Any]:
+    return section if key in section else {**section, key: default}
+
+
+def _parse_analytics(raw: dict[str, Any]) -> AnalyticsSettings:
+    """Optional section; every key has a default so older configs keep working."""
+    where = "settings.yaml: analytics"
+    section = raw.get("analytics") or {}
+    if not isinstance(section, dict):
+        raise ConfigError(f"{where}: expected a mapping")
+    d = AnalyticsSettings()
+
+    def get(kind, key, default, **bounds):
+        return kind(_with_default(section, key, default), key, where, **bounds)
+
+    model = section.get("classify_model")
+    if model is not None and (not isinstance(model, str) or not model.strip()):
+        raise ConfigError(f"{where}.classify_model: expected a non-empty string")
+
+    kev_raw = section.get("kev") or {}
+    if not isinstance(kev_raw, dict):
+        raise ConfigError(f"{where}.kev: expected a mapping")
+    kd = KevSettings()
+    kev_where = f"{where}.kev"
+    kev_url = _as_str(_with_default(kev_raw, "url", kd.url), "url", kev_where)
+    if not kev_url.startswith(("http://", "https://")):
+        raise ConfigError(f"{kev_where}.url: must start with http:// or https://")
+    kev_agent = kev_raw.get("user_agent", kd.user_agent)
+    if kev_agent is not None and (not isinstance(kev_agent, str) or not kev_agent.strip()):
+        raise ConfigError(f"{kev_where}.user_agent: expected a non-empty string or null")
+    kev = KevSettings(
+        enabled=_as_bool(_with_default(kev_raw, "enabled", kd.enabled), "enabled", kev_where),
+        url=kev_url,
+        user_agent=kev_agent,
+        min_fraction=_as_float(
+            _with_default(kev_raw, "min_fraction", kd.min_fraction),
+            "min_fraction", kev_where, minimum=0.0, maximum=1.0,
+        ),
+    )
+
+    return AnalyticsSettings(
+        enabled=get(_as_bool, "enabled", d.enabled),
+        classify_model=model.strip() if model else None,
+        classify_text_chars=get(_as_int, "classify_text_chars", d.classify_text_chars,
+                                minimum=200),
+        backlog_per_run=get(_as_int, "backlog_per_run", d.backlog_per_run, minimum=0),
+        cluster_threshold=get(_as_float, "cluster_threshold", d.cluster_threshold,
+                              minimum=0.0, maximum=1.0),
+        cluster_window_days=get(_as_int, "cluster_window_days", d.cluster_window_days,
+                                minimum=1),
+        dashboard_host=get(_as_str, "dashboard_host", d.dashboard_host),
+        dashboard_port=get(_as_int, "dashboard_port", d.dashboard_port, minimum=1,
+                           maximum=65535),
+        kev=kev,
     )
 
 
@@ -315,6 +427,7 @@ def parse_settings(raw: Any) -> Settings:
         notifications=_parse_notifications(raw),
         logging=_parse_logging(raw),
         database_path=_as_path(database, "path", "settings.yaml: database"),
+        analytics=_parse_analytics(raw),
     )
 
 
@@ -409,4 +522,18 @@ def load_config(config_dir: Path) -> Config:
     if not any(s.enabled for s in sources):
         raise ConfigError("feeds.yaml: every source is disabled — nothing to fetch")
 
-    return Config(settings=settings, sources=sources, criteria=criteria, config_dir=config_dir)
+    taxonomy = None
+    taxonomy_path = config_dir / "taxonomy.yaml"
+    if taxonomy_path.exists():
+        try:
+            taxonomy = parse_taxonomy(_load_yaml(taxonomy_path))
+        except TaxonomyError as exc:
+            raise ConfigError(str(exc)) from exc
+
+    return Config(
+        settings=settings,
+        sources=sources,
+        criteria=criteria,
+        config_dir=config_dir,
+        taxonomy=taxonomy,
+    )
