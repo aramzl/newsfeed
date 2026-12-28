@@ -6,3 +6,8 @@ __pycache__/
 *.db
 *.db-journal
 dist/
+
+# Personal settings (see .env.example). Never commit them.
+.env
+.env.*
+!.env.example

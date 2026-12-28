@@ -85,7 +85,14 @@ uv pip install -e ".[dev]"
 ```
 
 Either way the `digest` command lands in `.venv/bin/digest`, the path the
-launchd agent uses. Check your sources work:
+launchd agent uses. Then create your personal settings file (see
+[Personal settings](#personal-settings-env)):
+
+```bash
+cp .env.example .env    # then edit it; git ignores .env
+```
+
+Check your sources work:
 
 ```bash
 .venv/bin/digest sources test
@@ -213,6 +220,24 @@ interests change; no code touches it.
 
 Be specific. "Deep technical writeups on database internals" selects far better
 than "tech stuff".
+
+### Personal settings (`.env`)
+
+Nothing that identifies you is kept in a tracked file. Personal values live in
+`.env` at the project root, which git ignores; `.env.example` documents every
+key:
+
+| Key | Used for |
+|---|---|
+| `DIGEST_READER` | who the digest is for; `criteria.md` says "a daily digest for `${DIGEST_READER}`" |
+| `LAUNCHD_LABEL`, `LAUNCHD_HOUR`, `LAUNCHD_MINUTE` | the launchd job's label and time (see [Scheduling](#scheduling-the-600-am-run-with-launchd)) |
+| `SEC_CONTACT_EMAIL` | the contact address SEC EDGAR requires, if you enable that source |
+
+`criteria.md`, `feeds.yaml` and `attacks.yaml` may refer to any `.env` value
+as `${NAME}`, or `${NAME:-default}` to fall back when it is unset. A real
+environment variable of the same name wins over `.env`. The program reads
+`.env` itself (it is never executed by a shell), so the launchd job sees it
+too.
 
 ### `config/settings.yaml` — everything else
 
@@ -355,36 +380,40 @@ Set `notifications.notifier: console` to keep it printing permanently, or
 
 ## Scheduling the 6:00 AM run with launchd
 
-`local.news-digest.plist` in this repo is ready to edit. It uses
-`StartCalendarInterval` with **Hour 5 and Minute 35**, absolute paths (launchd
-runs with almost no environment), and separate stdout/stderr log files.
+`launchd/news-digest.plist.template` holds the job with no paths or names in
+it. `mise run launchd` (or `scripts/install-launchd.sh`) fills in this
+machine's project and home paths plus `LAUNCHD_LABEL`, `LAUNCHD_HOUR` and
+`LAUNCHD_MINUTE` from `.env`, writes `~/Library/LaunchAgents/<label>.plist`,
+checks it with `plutil` and loads it. Rerun it after changing any of those.
+`scripts/install-launchd.sh --print` shows the result without installing it.
 
-It starts at 05:35 rather than 06:00 so the digest *finishes* by about 06:00: a
-full day of ~360 candidates takes ~19 minutes, leaving 25 minutes of slack.
-launchd interprets the time as local, so it follows daylight saving on its own.
+The job uses `StartCalendarInterval` with **Hour 5 and Minute 35** by default,
+absolute paths (launchd runs with almost no environment), and separate
+stdout/stderr log files. It starts at 05:35 rather than 06:00 so the digest
+*finishes* by about 06:00: a full day of ~360 candidates takes ~19 minutes,
+leaving 25 minutes of slack. launchd interprets the time as local, so it
+follows daylight saving on its own.
 
 ```bash
-mkdir -p ~/Library/Logs/news-digest
-cp local.news-digest.plist ~/Library/LaunchAgents/
-launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/local.news-digest.plist
+mise run launchd
 ```
 
-Trigger a run immediately to confirm the agent works:
+Trigger a run immediately to confirm the agent works (use your
+`LAUNCHD_LABEL`; `local.news-digest` is the default):
 
 ```bash
 launchctl kickstart -p gui/$(id -u)/local.news-digest
 ```
 
-Inspect, reload after editing the plist, and remove:
+Inspect and remove:
 
 ```bash
 launchctl print gui/$(id -u)/local.news-digest    # state, last exit status
 launchctl bootout gui/$(id -u)/local.news-digest  # unload
-launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/local.news-digest.plist
 ```
 
-`bootout` then `bootstrap` is the modern replacement for `unload`/`load`; you
-must do both after any change to the plist.
+`bootout` then `bootstrap` is the modern replacement for `unload`/`load`; the
+install script does both, so rerunning it is how to reload after a change.
 
 ### Sleep, wake, and missed runs
 
@@ -920,6 +949,7 @@ Layout:
 src/digest/
 ├── cli.py          # typer commands
 ├── config.py       # loading and validation of config/
+├── envfile.py      # the gitignored .env and ${NAME} placeholders
 ├── db.py           # sqlite3 access and migrations
 ├── http.py         # shared polite HTTP client: UA, timeouts, retries, throttle
 ├── sources/        # rss.py, website.py — one FetchResult per source
@@ -943,6 +973,8 @@ src/digest/
 │                   #   static/ (HTML/JS/CSS)
 └── notify/         # Notifier protocol: imessage, console, disabled
 migrations/         # numbered .sql, applied on startup
+launchd/            # news-digest.plist.template, rendered by scripts/install-launchd.sh
+.env.example        # personal settings, copied to the gitignored .env
 ```
 
 Schema changes go in a new `migrations/00N_description.sql`; applied migrations

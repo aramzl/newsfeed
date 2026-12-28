@@ -56,3 +56,7 @@ run = "caffeinate -i digest attacks run --no-fetch --limit -1"
 [tasks.attacks-export]
 description = "Export every incident with all attributes to cyber-incidents.csv"
 run = "digest attacks export --out cyber-incidents.csv"
+
+[tasks.launchd]
+description = "Render the launchd job from launchd/news-digest.plist.template and .env, and load it"
+run = "scripts/install-launchd.sh"

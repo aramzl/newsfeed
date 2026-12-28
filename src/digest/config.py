@@ -13,6 +13,7 @@ from typing import Any, Literal
 
 import yaml
 
+from .envfile import expand, load_env
 from .taxonomy import Taxonomy, TaxonomyError, parse_taxonomy
 
 SourceType = Literal["rss", "website"]
@@ -271,11 +272,15 @@ def _as_path(section: dict[str, Any], key: str, where: str) -> Path:
     return Path(_as_str(section, key, where)).expanduser()
 
 
-def _load_yaml(path: Path) -> Any:
+def _load_yaml(path: Path, env: dict[str, str] | None = None) -> Any:
+    """Parse a YAML file; with ``env``, ``${NAME}`` placeholders are filled first."""
     if not path.exists():
         raise ConfigError(f"{path}: file not found")
+    text = path.read_text()
+    if env is not None:
+        text = expand(text, env)
     try:
-        return yaml.safe_load(path.read_text())
+        return yaml.safe_load(text)
     except yaml.YAMLError as exc:
         raise ConfigError(f"{path}: invalid YAML — {exc}") from exc
 
@@ -577,13 +582,17 @@ def load_config(config_dir: Path) -> Config:
     if not config_dir.is_dir():
         raise ConfigError(f"{config_dir}: config directory not found")
 
+    # Personal values (who the reader is, contact addresses) live in a
+    # gitignored .env next to the config directory; see .env.example.
+    env = load_env(config_dir.parent / ".env")
+
     settings = parse_settings(_load_yaml(config_dir / "settings.yaml"))
-    sources = parse_sources(_load_yaml(config_dir / "feeds.yaml"))
+    sources = parse_sources(_load_yaml(config_dir / "feeds.yaml", env))
 
     criteria_path = config_dir / "criteria.md"
     if not criteria_path.exists():
         raise ConfigError(f"{criteria_path}: file not found")
-    criteria = parse_criteria(criteria_path.read_text())
+    criteria = parse_criteria(expand(criteria_path.read_text(), env))
 
     if not any(s.enabled for s in sources):
         raise ConfigError("feeds.yaml: every source is disabled — nothing to fetch")
@@ -599,7 +608,7 @@ def load_config(config_dir: Path) -> Config:
     attack_sources: list[Source] = []
     attacks_path = config_dir / "attacks.yaml"
     if attacks_path.exists():
-        attack_sources = parse_sources(_load_yaml(attacks_path), "attacks.yaml")
+        attack_sources = parse_sources(_load_yaml(attacks_path, env), "attacks.yaml")
         clashes = sorted({s.name for s in sources} & {s.name for s in attack_sources})
         if clashes:
             raise ConfigError(

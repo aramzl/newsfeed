@@ -258,15 +258,14 @@ sources:
     enabled: false
 
   # SEC EDGAR requires a descriptive User-Agent containing a contact email, or
-  # it returns 403. Put your own address in `user_agent` below and set
-  # `enabled: true` — it is left out deliberately so the project stores no
-  # personal contact details.
+  # it returns 403. Set SEC_CONTACT_EMAIL in .env, uncomment `user_agent` below
+  # and set `enabled: true`. The address stays in .env, which git ignores.
   - name: IonQ SEC filings (8-K)
     type: rss
     url: https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=IONQ&type=8-K&output=atom
     tags: [quantum, ionq, filings]
     enabled: false
-    # user_agent: "news-digest/0.1 (you@example.com)"
+    # user_agent: "news-digest/0.1 (${SEC_CONTACT_EMAIL})"
 
   - name: Google News — IonQ
     type: rss

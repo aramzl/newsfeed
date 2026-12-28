@@ -1,41 +1,38 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!--
-  Daily news digest at 06:00.
+  Daily news digest at 06:00. A template: do not copy it by hand.
 
-  Edit the three absolute paths below if the project does not live in
-  /Users/YOUR_USER/projects/newsfeed, then:
+      mise run launchd          # or: scripts/install-launchd.sh
 
-      mkdir -p ~/Library/Logs/news-digest
-      cp local.news-digest.plist ~/Library/LaunchAgents/
-      launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/local.news-digest.plist
-
-  launchd needs absolute paths: it runs with almost no environment.
+  renders it with the values from .env (label, schedule) and this machine's
+  paths into ~/Library/LaunchAgents/<label>.plist and loads it. launchd needs
+  absolute paths: it runs with almost no environment.
 -->
 <plist version="1.0">
 <dict>
     <key>Label</key>
-    <string>local.news-digest</string>
+    <string>{{LABEL}}</string>
 
     <key>ProgramArguments</key>
     <array>
-        <string>/Users/YOUR_USER/projects/newsfeed/.venv/bin/digest</string>
+        <string>{{PROJECT_DIR}}/.venv/bin/digest</string>
         <string>run</string>
     </array>
 
     <key>WorkingDirectory</key>
-    <string>/Users/YOUR_USER/projects/newsfeed</string>
+    <string>{{PROJECT_DIR}}</string>
 
     <key>EnvironmentVariables</key>
     <dict>
         <key>HOME</key>
-        <string>/Users/YOUR_USER</string>
+        <string>{{HOME}}</string>
         <key>PATH</key>
         <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
     </dict>
 
     <!--
-      05:35 local time every day.
+      {{HOUR}}:{{MINUTE}} local time every day (05:35 by default).
       A full day of ~360 candidates takes ~19 minutes, so starting at 05:35
       puts the digest on the phone by roughly 05:55 and leaves 25 minutes of
       slack before 06:00. launchd reads this as local time, so it follows
@@ -44,16 +41,16 @@
     <key>StartCalendarInterval</key>
     <dict>
         <key>Hour</key>
-        <integer>5</integer>
+        <integer>{{HOUR}}</integer>
         <key>Minute</key>
-        <integer>35</integer>
+        <integer>{{MINUTE}}</integer>
     </dict>
 
     <!-- Process-level output. The application log is ~/Library/Logs/news-digest/digest.log -->
     <key>StandardOutPath</key>
-    <string>/Users/YOUR_USER/Library/Logs/news-digest/launchd.out.log</string>
+    <string>{{HOME}}/Library/Logs/news-digest/launchd.out.log</string>
     <key>StandardErrorPath</key>
-    <string>/Users/YOUR_USER/Library/Logs/news-digest/launchd.err.log</string>
+    <string>{{HOME}}/Library/Logs/news-digest/launchd.err.log</string>
 
     <key>RunAtLoad</key>
     <false/>
