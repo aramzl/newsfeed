@@ -106,6 +106,7 @@ def ollama_transport(
     summary: str = "A short factual summary. It has two sentences.",
     embedding: list[float] | None = None,
     classification: dict | None = None,
+    incidents: dict | None = None,
     calls: list | None = None,
 ) -> httpx.MockTransport:
     """A stub Ollama server covering /api/tags, /api/generate and /api/embed.
@@ -128,6 +129,11 @@ def ollama_transport(
         if request.url.path == "/api/generate":
             payload = json.loads(request.content)
             if isinstance(payload.get("format"), dict):
+                if "incidents" in payload["format"].get("properties", {}):
+                    if calls is not None:
+                        calls.append("incidents")
+                    answer = incidents if incidents is not None else INCIDENTS
+                    return httpx.Response(200, json={"response": json.dumps(answer)})
                 if calls is not None:
                     calls.append("classify")
                 return httpx.Response(200, json={"response": json.dumps(classification)})
@@ -161,6 +167,42 @@ CLASSIFICATION: dict = {
     "regions": ["United States"],
     "topics": ["edge devices"],
 }
+
+INCIDENT: dict = {
+    "victim_name": "Acme Hospital",
+    "victim_type": "public_institution",
+    "sector": "healthcare",
+    "country": "DE",
+    "other_countries": ["AT"],
+    "attack_type": "ransomware",
+    "attack_types": ["ransomware", "data_breach"],
+    "initial_vector": "phishing",
+    "threat_actor": "Qilin",
+    "actor_type": "unknown",
+    "attribution": "claimed",
+    "attacker_country": "unknown",
+    "attack_date": "2026-12-20",
+    "disclosed_date": "",
+    "impact_level": "medium",
+    "impacts": ["data_encrypted", "service_outage"],
+    "data_types": ["health"],
+    "records_affected": 250000,
+    "people_affected": -1,
+    "downtime_days": 3,
+    "financial_loss_usd": -1,
+    "ransom_demand_usd": 2000000,
+    "ransom_paid": "no",
+    "status": "contained",
+    "confirmation": "confirmed_by_victim",
+    "ai_involvement": "confirmed",
+    "ai_roles": ["ai_generated_phishing"],
+    "ai_description": "The phishing lure was written with an AI chatbot.",
+    "ai_evidence": "the lure was written with ChatGPT",
+    "summary": "Acme Hospital in Germany was hit by Qilin ransomware after a phishing email.",
+    "impact_summary": "Emergency care was diverted for three days.",
+}
+
+INCIDENTS: dict = {"is_attack_report": True, "incidents": [INCIDENT]}
 
 SHIPPED_TAXONOMY = Path(__file__).resolve().parents[1] / "config" / "taxonomy.yaml"
 

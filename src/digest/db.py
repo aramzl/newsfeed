@@ -120,10 +120,11 @@ def upsert_sources(conn: sqlite3.Connection, sources: Sequence) -> None:
 # --------------------------------------------------------------------------- #
 
 
-def start_run(conn: sqlite3.Connection) -> int:
+def start_run(conn: sqlite3.Connection, kind: str = "digest") -> int:
     with transaction(conn):
         cursor = conn.execute(
-            "INSERT INTO runs (started_at, status) VALUES (?, 'running')", (_now(),)
+            "INSERT INTO runs (started_at, status, kind) VALUES (?, 'running', ?)",
+            (_now(), kind),
         )
     return int(cursor.lastrowid)
 
@@ -229,12 +230,13 @@ def insert_article(
     published_at: datetime | None,
     extracted_text: str,
     content_hash: str,
+    stream: str = "digest",
 ) -> int:
     with transaction(conn):
         cursor = conn.execute(
             "INSERT INTO articles (url_normalized, url_original, title, title_fingerprint,"
-            " source_name, author, published_at, fetched_at, extracted_text, content_hash)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            " source_name, author, published_at, fetched_at, extracted_text, content_hash,"
+            " stream) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 url_normalized,
                 url_original,
@@ -246,6 +248,7 @@ def insert_article(
                 _now(),
                 extracted_text,
                 content_hash,
+                stream,
             ),
         )
         article_id = int(cursor.lastrowid)

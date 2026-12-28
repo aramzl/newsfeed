@@ -218,7 +218,7 @@ export function hbars(container, rows, { onClick, color = "var(--series-1)", lab
     const y = i * rowH + 3;
     const g = svg("g", { class: onClick ? "clickable" : "" }, root);
     const label = svg("text", { x: labelWidth - 8, y: y + 15, "text-anchor": "end", class: "row-label" }, g);
-    const text = pretty(r.value);
+    const text = r.label || pretty(r.value);
     label.textContent = text.length > 24 ? `${text.slice(0, 23)}…` : text;
     const w = Math.max(2, (plot * r.n) / max);
     svg("rect", { x: labelWidth, y: y + 4, width: w, height: rowH - 10, rx: 3,

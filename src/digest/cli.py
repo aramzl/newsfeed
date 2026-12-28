@@ -33,6 +33,11 @@ app = typer.Typer(
 )
 sources_app = typer.Typer(help="Inspect configured sources.", no_args_is_help=True)
 app.add_typer(sources_app, name="sources")
+attacks_app = typer.Typer(
+    help="The cyber attack tracker: a separate search, extracted into incidents.",
+    no_args_is_help=True,
+)
+app.add_typer(attacks_app, name="attacks")
 
 ConfigDir = Annotated[
     Path, typer.Option("--config", "-c", help="Directory holding the config files.")
@@ -90,6 +95,9 @@ def run(
         bool,
         typer.Option("--skip-enrich", help="Skip classification, clustering and the KEV refresh."),
     ] = False,
+    skip_attacks: Annotated[
+        bool, typer.Option("--skip-attacks", help="Skip the cyber attack sweep.")
+    ] = False,
 ) -> None:
     """Fetch, select, summarize and deliver today's digest, then enrich it."""
     ctx = _bootstrap(config_dir, verbose=verbose)
@@ -138,6 +146,11 @@ def run(
             if settings.analytics.enabled and not skip_enrich and outcome.status != "failed":
                 _enrich_after_run(ctx, ollama, fetcher, outcome)
 
+            attacks = settings.attacks
+            if (attacks.enabled and attacks.run_with_digest and not skip_attacks
+                    and outcome.status != "failed"):
+                _sweep_after_run(ctx, ollama, fetcher)
+
     if outcome.status == "failed":
         raise typer.Exit(code=1)
 
@@ -158,6 +171,26 @@ def _enrich_after_run(ctx: Context, ollama, fetcher, outcome) -> None:
     typer.echo(
         f"Enrichment {result.status}: {result.classified} classified, "
         f"{result.clustered} clustered, {result.classify_remaining} unclassified left."
+    )
+
+
+def _sweep_after_run(ctx: Context, ollama, fetcher) -> None:
+    """The cyber attack sweep. Problems here never fail the digest run."""
+    from .attacks.sweep import AttackSweep
+
+    try:
+        result = AttackSweep(ctx.config, ctx.conn, ollama, fetcher).run()
+    except Exception:
+        log.exception("Attack sweep failed")
+        return
+    typer.echo(_sweep_line(result))
+
+
+def _sweep_line(result) -> str:
+    return (
+        f"Attack sweep {result.status}: {result.new} new of {result.fetched} fetched,"
+        f" {result.read} read, {result.reports} incident report(s)"
+        f" ({result.ai_reports} with AI involvement), {result.remaining} left to read."
     )
 
 
@@ -271,11 +304,11 @@ def status(
         "running": typer.colors.BLUE,
     }
 
-    typer.echo(f"{'run':>5}  {'started':<20} {'status':<8} {'dur':>8} {'fetch':>5} "
+    typer.echo(f"{'run':>5}  {'kind':<7} {'started':<20} {'status':<8} {'dur':>8} {'fetch':>5} "
                f"{'new':>4} {'sel':>4} {'sum':>4}")
     for row in runs:
         typer.secho(
-            f"{row['id']:>5}  {row['started_at'][:19]:<20} {row['status']:<8} "
+            f"{row['id']:>5}  {row['kind']:<7} {row['started_at'][:19]:<20} {row['status']:<8} "
             f"{_duration(row):>8} {row['n_fetched']:>5} {row['n_new']:>4} "
             f"{row['n_selected']:>4} {row['n_summarized']:>4}",
             fg=colors.get(row["status"]),
@@ -456,12 +489,16 @@ def sources_test(
     include_disabled: Annotated[
         bool, typer.Option("--all", help="Test disabled sources too.")
     ] = False,
+    attacks: Annotated[
+        bool, typer.Option("--attacks", help="Test the cyber attack search (attacks.yaml).")
+    ] = False,
 ) -> None:
     """Fetch each source once and report whether it works."""
     from .sources import fetch_source
 
     ctx = _bootstrap(config_dir, quiet=True)
-    targets = ctx.config.sources if include_disabled else ctx.config.enabled_sources
+    pool = ctx.config.attack_sources if attacks else ctx.config.sources
+    targets = pool if include_disabled else [s for s in pool if s.enabled]
     failures = 0
 
     with HttpFetcher(ctx.config.settings.fetch) as fetcher:
@@ -480,6 +517,123 @@ def sources_test(
     typer.echo(f"\n{len(targets) - failures}/{len(targets)} source(s) OK")
     if failures:
         raise typer.Exit(code=1)
+
+
+# --------------------------------------------------------------------------- #
+# attacks
+# --------------------------------------------------------------------------- #
+
+
+@attacks_app.command("run")
+def attacks_run(
+    no_fetch: Annotated[
+        bool, typer.Option("--no-fetch", help="Only read stored articles; do not search.")
+    ] = False,
+    limit: Annotated[
+        int | None,
+        typer.Option("--limit", "-n",
+                     help="Read at most this many articles for incidents (default:"
+                          " attacks.max_per_run). -1 reads the whole backlog."),
+    ] = None,
+    reextract: Annotated[
+        bool, typer.Option("--reextract", help="Redo articles read with an older schema.")
+    ] = False,
+    config_dir: ConfigDir = DEFAULT_CONFIG_DIR,
+) -> None:
+    """Search for cyber attacks worldwide and extract them into incidents."""
+    from .attacks.sweep import AttackSweep
+
+    ctx = _bootstrap(config_dir)
+    settings = ctx.config.settings
+    if not settings.attacks.enabled:
+        typer.secho("The attack tracker is disabled (attacks.enabled in settings.yaml).",
+                    fg=typer.colors.YELLOW)
+        raise typer.Exit(code=1)
+    if not no_fetch and not ctx.config.enabled_attack_sources:
+        typer.secho("No enabled sources in config/attacks.yaml; reading stored articles only.",
+                    fg=typer.colors.YELLOW)
+    with OllamaClient(settings.ollama) as ollama:
+        models = [settings.extract_model]
+        if not no_fetch:
+            models += [settings.ollama.embedding_model]
+            if settings.attacks.classify:
+                models.append(settings.classify_model)
+        try:
+            ollama.check_ready(models)
+        except OllamaUnavailable as exc:
+            typer.secho(f"Ollama not ready:\n{exc}", fg=typer.colors.RED, err=True)
+            raise typer.Exit(code=1) from exc
+        with HttpFetcher(settings.fetch) as fetcher:
+            result = AttackSweep(ctx.config, ctx.conn, ollama,
+                                 None if no_fetch else fetcher).run(
+                fetch=not no_fetch, limit=limit, reextract=reextract)
+    color = typer.colors.GREEN if result.status == "success" else typer.colors.YELLOW
+    typer.secho(_sweep_line(result), fg=color)
+    for error in result.errors[:20]:
+        typer.echo(f"  {error}")
+
+
+@attacks_app.command("list")
+def attacks_list(
+    limit: Annotated[int, typer.Option("-n", "--limit", help="How many incidents.")] = 25,
+    ai_only: Annotated[
+        bool, typer.Option("--ai", help="Only incidents with AI involvement.")
+    ] = False,
+    config_dir: ConfigDir = DEFAULT_CONFIG_DIR,
+) -> None:
+    """Show the most recently reported incidents."""
+    from .attacks.export import incident_rows
+
+    ctx = _bootstrap(config_dir, quiet=True)
+    rows = incident_rows(ctx.conn, ai_only=ai_only, limit=limit)
+    if not rows:
+        typer.echo("No incidents yet. Run `digest attacks run`.")
+        return
+    for r in rows:
+        victim = r["victim_name"] or f"unnamed {r['victim_type'].replace('_', ' ')}"
+        where = r["country_name"] or "?"
+        ai = f"  AI: {r['ai_involvement']}" if r["ai_involvement"] != "none" else ""
+        typer.echo(
+            f"{(r['reported_at'] or '')[:10]}  {victim[:38]:<38} {where[:16]:<16}"
+            f" {r['attack_type']:<18} {r['impact_level']:<8}{ai}"
+        )
+        if r["ai_involvement"] != "none" and r["ai_description"]:
+            typer.echo(f"{'':12}{r['ai_description']}")
+
+
+@attacks_app.command("export")
+def attacks_export(
+    out: Annotated[
+        Path | None, typer.Option("--out", "-o", help="File to write (default: stdout).")
+    ] = None,
+    fmt: Annotated[str, typer.Option("--format", "-f", help="csv or json.")] = "csv",
+    days: Annotated[
+        int | None, typer.Option("--days", help="Only incidents reported in the last N days.")
+    ] = None,
+    ai_only: Annotated[
+        bool, typer.Option("--ai", help="Only incidents with AI involvement.")
+    ] = False,
+    config_dir: ConfigDir = DEFAULT_CONFIG_DIR,
+) -> None:
+    """Export every incident with all its attributes and source links."""
+    from datetime import UTC, timedelta
+
+    from .attacks.export import incident_rows, to_csv, to_json
+
+    if fmt not in ("csv", "json"):
+        typer.secho("--format must be csv or json", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=2)
+    ctx = _bootstrap(config_dir, quiet=True)
+    since = None
+    if days:
+        since = (datetime.now(UTC) - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    rows = incident_rows(ctx.conn, since=since, ai_only=ai_only)
+    text = to_csv(rows) if fmt == "csv" else to_json(rows)
+    if out is None:
+        typer.echo(text, nl=False)
+    else:
+        out.expanduser().write_text(text)
+        typer.echo(f"Wrote {len(rows)} incident(s) to {out}", err=True)
 
 
 def main() -> None:

@@ -44,3 +44,15 @@ run = "caffeinate -i digest enrich"
 [tasks.status]
 description = "Recent runs and failures"
 run = "digest status"
+
+[tasks.attacks]
+description = "Cyber attack sweep: search attacks.yaml, extract incidents (up to attacks.max_per_run)"
+run = "digest attacks run"
+
+[tasks.attacks-backfill]
+description = "Read every stored incident-shaped article for incidents (resumable, safe to Ctrl-C)"
+run = "caffeinate -i digest attacks run --no-fetch --limit -1"
+
+[tasks.attacks-export]
+description = "Export every incident with all attributes to cyber-incidents.csv"
+run = "digest attacks export --out cyber-incidents.csv"

@@ -125,6 +125,21 @@ class AnalyticsSettings:
 
 
 @dataclass(frozen=True)
+class AttackSettings:
+    """The separate cyber attack search (config/attacks.yaml) and its extraction."""
+
+    enabled: bool = True
+    run_with_digest: bool = True          # sweep after the daily digest's enrichment
+    lookback_hours: int = 72              # attack items older than this are not stored
+    extract_model: str | None = None      # defaults to ollama.scoring_model
+    extract_text_chars: int = 4000
+    max_per_run: int = 150                # articles read for incidents per sweep
+    include_digest_articles: bool = True  # also read incident-shaped digest articles
+    classify: bool = True                 # classify sweep articles into the taxonomy too
+    merge_window_days: int = 45           # same victim within this = same incident
+
+
+@dataclass(frozen=True)
 class Settings:
     ollama: OllamaSettings
     selection: SelectionSettings
@@ -134,10 +149,15 @@ class Settings:
     logging: LoggingSettings
     database_path: Path
     analytics: AnalyticsSettings = field(default_factory=AnalyticsSettings)
+    attacks: AttackSettings = field(default_factory=AttackSettings)
 
     @property
     def classify_model(self) -> str:
         return self.analytics.classify_model or self.ollama.scoring_model
+
+    @property
+    def extract_model(self) -> str:
+        return self.attacks.extract_model or self.ollama.scoring_model
 
 
 @dataclass(frozen=True)
@@ -153,6 +173,8 @@ class Source:
     # For feeds whose links cannot be scraped (Google News search feeds redirect
     # via JavaScript): judge on the headline alone and do not fetch the page.
     headline_only: bool = False
+    # Keep only the first N items of each fetch (broad search feeds return 100).
+    max_items: int | None = None
 
 
 @dataclass(frozen=True)
@@ -163,10 +185,16 @@ class Config:
     config_dir: Path
     # None when config/taxonomy.yaml is absent: classification is then skipped.
     taxonomy: Taxonomy | None = None
+    # The cyber attack search, from config/attacks.yaml; empty when it is absent.
+    attack_sources: list[Source] = field(default_factory=list)
 
     @property
     def enabled_sources(self) -> list[Source]:
         return [s for s in self.sources if s.enabled]
+
+    @property
+    def enabled_attack_sources(self) -> list[Source]:
+        return [s for s in self.attack_sources if s.enabled]
 
 
 # --------------------------------------------------------------------------- #
@@ -347,6 +375,36 @@ def _parse_analytics(raw: dict[str, Any]) -> AnalyticsSettings:
     )
 
 
+def _parse_attacks(raw: dict[str, Any]) -> AttackSettings:
+    """Optional section; every key has a default."""
+    where = "settings.yaml: attacks"
+    section = raw.get("attacks") or {}
+    if not isinstance(section, dict):
+        raise ConfigError(f"{where}: expected a mapping")
+    d = AttackSettings()
+
+    def get(kind, key, default, **bounds):
+        return kind(_with_default(section, key, default), key, where, **bounds)
+
+    model = section.get("extract_model")
+    if model is not None and (not isinstance(model, str) or not model.strip()):
+        raise ConfigError(f"{where}.extract_model: expected a non-empty string")
+    return AttackSettings(
+        enabled=get(_as_bool, "enabled", d.enabled),
+        run_with_digest=get(_as_bool, "run_with_digest", d.run_with_digest),
+        lookback_hours=get(_as_int, "lookback_hours", d.lookback_hours, minimum=1),
+        extract_model=model.strip() if model else None,
+        extract_text_chars=get(_as_int, "extract_text_chars", d.extract_text_chars,
+                               minimum=200),
+        max_per_run=get(_as_int, "max_per_run", d.max_per_run, minimum=0),
+        include_digest_articles=get(_as_bool, "include_digest_articles",
+                                    d.include_digest_articles),
+        classify=get(_as_bool, "classify", d.classify),
+        merge_window_days=get(_as_int, "merge_window_days", d.merge_window_days, minimum=1,
+                              maximum=365),
+    )
+
+
 def _parse_selection(raw: dict[str, Any]) -> SelectionSettings:
     where = "settings.yaml: selection"
     section = _require_mapping(raw.get("selection"), where)
@@ -428,20 +486,21 @@ def parse_settings(raw: Any) -> Settings:
         logging=_parse_logging(raw),
         database_path=_as_path(database, "path", "settings.yaml: database"),
         analytics=_parse_analytics(raw),
+        attacks=_parse_attacks(raw),
     )
 
 
-def parse_sources(raw: Any) -> list[Source]:
-    """Validate the parsed contents of ``feeds.yaml``."""
-    raw = _require_mapping(raw, "feeds.yaml")
+def parse_sources(raw: Any, filename: str = "feeds.yaml") -> list[Source]:
+    """Validate the parsed contents of ``feeds.yaml`` (or ``attacks.yaml``)."""
+    raw = _require_mapping(raw, filename)
     entries = raw.get("sources")
     if not isinstance(entries, list) or not entries:
-        raise ConfigError("feeds.yaml: `sources` must be a non-empty list")
+        raise ConfigError(f"{filename}: `sources` must be a non-empty list")
 
     sources: list[Source] = []
     seen: set[str] = set()
     for index, entry in enumerate(entries):
-        where = f"feeds.yaml: sources[{index}]"
+        where = f"{filename}: sources[{index}]"
         entry = _require_mapping(entry, where)
         name = _as_str(entry, "name", where)
         if name in seen:
@@ -480,6 +539,12 @@ def parse_sources(raw: Any) -> list[Source]:
                 f"{where}.headline_only: expected true or false, got {headline_only!r}"
             )
 
+        max_items = entry.get("max_items")
+        if max_items is not None and (
+            isinstance(max_items, bool) or not isinstance(max_items, int) or max_items < 1
+        ):
+            raise ConfigError(f"{where}.max_items: expected a positive integer, got {max_items!r}")
+
         sources.append(
             Source(
                 name=name,
@@ -489,6 +554,7 @@ def parse_sources(raw: Any) -> list[Source]:
                 enabled=enabled,
                 user_agent=user_agent.strip() if user_agent else None,
                 headline_only=headline_only,
+                max_items=max_items,
             )
         )
     return sources
@@ -530,10 +596,21 @@ def load_config(config_dir: Path) -> Config:
         except TaxonomyError as exc:
             raise ConfigError(str(exc)) from exc
 
+    attack_sources: list[Source] = []
+    attacks_path = config_dir / "attacks.yaml"
+    if attacks_path.exists():
+        attack_sources = parse_sources(_load_yaml(attacks_path), "attacks.yaml")
+        clashes = sorted({s.name for s in sources} & {s.name for s in attack_sources})
+        if clashes:
+            raise ConfigError(
+                f"attacks.yaml: source name(s) also used in feeds.yaml: {', '.join(clashes)}"
+            )
+
     return Config(
         settings=settings,
         sources=sources,
         criteria=criteria,
         config_dir=config_dir,
         taxonomy=taxonomy,
+        attack_sources=attack_sources,
     )

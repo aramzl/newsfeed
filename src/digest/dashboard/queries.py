@@ -13,6 +13,18 @@ MULTI_FACETS = ("attack_layers", "actions", "impacts", "sectors", "topics")
 SINGLE_FACETS = ("domain", "article_type", "severity", "exploited")
 TOP_SERIES = 7  # categorical slots before folding into "other"
 
+# Incident filters the browser may send as ``inc=field:value``, to their column.
+INCIDENT_SINGLE = {
+    "country": "country", "continent": "continent", "attack_type": "attack_type",
+    "sector": "sector", "victim_type": "victim_type", "initial_vector": "initial_vector",
+    "impact_level": "impact_level", "actor": "threat_actor", "actor_type": "actor_type",
+    "attacker_country": "attacker_country", "ai_involvement": "ai_involvement",
+    "status": "status", "confirmation": "confirmation", "attribution": "attribution",
+    "ransom_paid": "ransom_paid",
+}
+INCIDENT_MULTI = ("attack_types", "impacts", "data_types", "ai_roles", "countries")
+INCIDENT_FIELDS = {**INCIDENT_SINGLE, **{m: m for m in INCIDENT_MULTI}, "victim": "id"}
+
 
 class QueryError(ValueError):
     """Bad parameters from the browser."""
@@ -48,6 +60,8 @@ class Filters:
     labels: list[tuple[str, str]] = field(default_factory=list)   # (facet, value)
     entity: list[int] = field(default_factory=list)
     exploited: bool = False
+    stream: list[str] = field(default_factory=list)                # digest | attacks
+    incident: list[tuple[str, str]] = field(default_factory=list)  # (field, value)
 
     @classmethod
     def from_params(cls, params: dict[str, list[str]]) -> Filters:
@@ -88,6 +102,15 @@ class Filters:
             if not value.isdigit():
                 raise QueryError("entity must be numeric ids")
             entity.append(int(value))
+        streams = many("stream")
+        if any(v not in ("digest", "attacks") for v in streams):
+            raise QueryError("stream must be digest or attacks")
+        incident: list[tuple[str, str]] = []
+        for value in params.get("inc", []):
+            name, _, wanted = value.partition(":")
+            if name not in INCIDENT_FIELDS or not wanted:
+                raise QueryError(f"bad incident filter {value!r}")
+            incident.append((name, wanted))
         return cls(
             start=start,
             end=end,
@@ -98,13 +121,16 @@ class Filters:
             labels=labels,
             entity=entity,
             exploited=one("exploited") in ("1", "yes", "true"),
+            stream=streams,
+            incident=incident,
         )
 
     def previous(self) -> Filters:
         """The same filters over the equal-length window just before this one."""
         span = self.end - self.start
         return Filters(self.start - span, self.start, self.grain, self.domain, self.severity,
-                       self.source, self.labels, self.entity, self.exploited)
+                       self.source, self.labels, self.entity, self.exploited, self.stream,
+                       self.incident)
 
     def where(self, alias: str = "f", *, time: bool = True) -> tuple[str, list]:
         """SQL predicate over ``article_facts`` (aliased ``alias``) and its params."""
@@ -122,6 +148,7 @@ class Filters:
         any_of("domain", self.domain)
         any_of("severity", self.severity)
         any_of("source_name", self.source)
+        any_of("stream", self.stream)
         if self.exploited:
             clauses.append(f"{alias}.exploited = 'yes'")
         for facet, value in self.labels:
@@ -138,11 +165,55 @@ class Filters:
             args.append(entity_id)
         return (" AND ".join(clauses) or "1"), args
 
-    def bucket_sql(self, alias: str = "f") -> str:
+    def incident_where(self, alias: str = "i") -> tuple[str, list]:
+        """SQL predicate over ``incidents`` (aliased ``alias``) and its params.
+
+        Incidents are placed in time by when they were first reported. The
+        article filters (domain, severity, layer, exploited) do not apply;
+        source and entity do, through the incident's articles.
+        """
+        clauses = [f"{alias}.reported_at >= ? AND {alias}.reported_at < ?"]
+        args: list = [_iso(self.start), _iso(self.end)]
+        if self.source:
+            marks = ", ".join("?" for _ in self.source)
+            clauses.append(
+                "EXISTS (SELECT 1 FROM incident_reports r JOIN articles a ON a.id = r.article_id"
+                f" WHERE r.incident_id = {alias}.id AND a.source_name IN ({marks}))")
+            args += self.source
+        if self.stream:
+            marks = ", ".join("?" for _ in self.stream)
+            clauses.append(
+                "EXISTS (SELECT 1 FROM incident_reports r JOIN articles a ON a.id = r.article_id"
+                f" WHERE r.incident_id = {alias}.id AND a.stream IN ({marks}))")
+            args += self.stream
+        for entity_id in self.entity:
+            clauses.append(
+                f"({alias}.victim_entity_id = ? OR {alias}.actor_entity_id = ? OR EXISTS ("
+                "SELECT 1 FROM incident_reports r JOIN article_entities ae"
+                f" ON ae.article_id = r.article_id WHERE r.incident_id = {alias}.id"
+                " AND ae.entity_id = ?))")
+            args += [entity_id, entity_id, entity_id]
+        for name, value in self.incident:
+            if name in INCIDENT_MULTI:
+                clauses.append(
+                    "EXISTS (SELECT 1 FROM incident_labels il WHERE il.incident_id ="
+                    f" {alias}.id AND il.facet = ? AND il.value = ?)")
+                args += [name, value]
+            elif name == "ai_involvement" and value == "any":
+                clauses.append(f"{alias}.ai_involvement != 'none'")
+            elif name == "victim":
+                clauses.append(f"{alias}.id = ?")
+                args.append(int(value) if value.isdigit() else -1)
+            else:
+                clauses.append(f"{alias}.{INCIDENT_FIELDS[name]} = ?")
+                args.append(value)
+        return " AND ".join(clauses), args
+
+    def bucket_sql(self, alias: str = "f", column: str = "event_at") -> str:
         if self.grain == "week":
             # Monday of the local week.
-            return f"date({alias}.event_at, 'localtime', '-6 days', 'weekday 1')"
-        return f"date({alias}.event_at, 'localtime')"
+            return f"date({alias}.{column}, 'localtime', '-6 days', 'weekday 1')"
+        return f"date({alias}.{column}, 'localtime')"
 
     def buckets(self) -> list[str]:
         """Every bucket label in the window, so gaps render as zero."""
@@ -204,6 +275,12 @@ def _kpis(conn: sqlite3.Connection, flt: Filters) -> dict:
 def overview(conn: sqlite3.Connection, flt: Filters) -> dict:
     current = _kpis(conn, flt)
     previous = _kpis(conn, flt.previous())
+    for kpis, window in ((current, flt), (previous, flt.previous())):
+        where, args = window.incident_where()
+        row = conn.execute(
+            f"SELECT COUNT(*), SUM(i.ai_involvement != 'none') FROM incidents i WHERE {where}",
+            args).fetchone()
+        kpis["incidents"], kpis["ai_incidents"] = row[0] or 0, row[1] or 0
     totals = conn.execute(
         "SELECT COUNT(*) AS articles, (SELECT COUNT(*) FROM classifications) AS classified,"
         " (SELECT COUNT(*) FROM kev) AS kev, MIN(event_at) AS first, MAX(event_at) AS last"
@@ -570,7 +647,7 @@ def health(conn: sqlite3.Connection, flt: Filters) -> dict:
     start, end = _iso(flt.start), _iso(flt.end)
     runs = _rows(
         conn,
-        """SELECT id, started_at, ended_at, status, n_fetched, n_new, n_selected,
+        """SELECT id, kind, started_at, ended_at, status, n_fetched, n_new, n_selected,
                   n_summarized, enrich_status, enrich_summary,
                   CAST((julianday(ended_at) - julianday(started_at)) * 86400 AS INTEGER)
                     AS seconds
@@ -632,7 +709,23 @@ def options(conn: sqlite3.Connection, taxonomy) -> dict:
                                   for v, d in facet.values.items()]
     sources = [r[0] for r in conn.execute(
         "SELECT DISTINCT source_name FROM articles ORDER BY source_name")]
-    return {"facets": facets, "sources": sources}
+    from ..attacks import countries, schema
+
+    attack_vocab = {
+        "attack_type": schema.ATTACK_TYPES, "sector": schema.SECTORS,
+        "victim_type": schema.VICTIM_TYPES, "initial_vector": schema.INITIAL_VECTORS,
+        "impact_level": schema.IMPACT_LEVELS, "ai_involvement": schema.AI_INVOLVEMENT,
+        "ai_roles": schema.AI_ROLES, "impacts": schema.IMPACTS, "data_types": schema.DATA_TYPES,
+    }
+    attacks = {name: [{"value": v, "description": d} for v, d in vocab.items()]
+               for name, vocab in attack_vocab.items()}
+    seen = {r[0] for r in conn.execute("SELECT DISTINCT country FROM incidents")}
+    attacks["country"] = sorted(
+        ({"value": code, "description": countries.name(code)} for code in seen
+         if countries.name(code)),
+        key=lambda item: item["description"],
+    )
+    return {"facets": facets, "sources": sources, "attacks": attacks}
 
 
 def entity_lookup(conn: sqlite3.Connection, text: str, limit: int = 15) -> dict:

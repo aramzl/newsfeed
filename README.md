@@ -8,8 +8,16 @@ the result over iMessage at 6:00 AM. After the digest is sent, every stored
 article is classified (domain, attack layer, attacker action, severity, who is
 affected) so a local dashboard can show security trends over time.
 
+A second, separate search tracks **cyber attacks around the world**: news
+searches in nine languages plus incident-focused outlets, read into structured
+incidents (victim company or institution, country, dates, attack type, threat
+actor, impact, and whether and how AI was involved, with the quote that shows
+it). It has its own tab and graphs on the dashboard and exports to CSV/JSON.
+See [Cyber attack tracker](#cyber-attack-tracker).
+
 Nothing leaves the machine except the HTTP requests that fetch the articles
-and the CISA Known Exploited Vulnerabilities catalog.
+(for the digest and the attack search) and the CISA Known Exploited
+Vulnerabilities catalog.
 
 ```
 feeds.yaml ─┐
@@ -65,6 +73,7 @@ mise activates `.venv` whenever you are in this directory (with
 | `mise run enrich` | `digest enrich --limit 200` — catch up on the classification backlog |
 | `mise run backfill` | `caffeinate -i digest enrich` — classify everything, Mac kept awake |
 | `mise run status` | `digest status` |
+| `mise run attacks` / `attacks-backfill` / `attacks-export` | cyber attack sweep / read the whole backlog / export to `cyber-incidents.csv` |
 | `mise run test` / `mise run lint` | pytest / ruff |
 
 Without mise:
@@ -519,6 +528,7 @@ page works offline.
 - time range: 24h / 7d / 30d / 90d / 1y / All, or a custom from–to
 - grain: day or week (auto switches to weeks past about two months)
 - domain, severity, attack layer and source, plus an *Exploited only* switch
+- *Search*: both, the digest feeds only, or the attack search only
 - click any bar, heat-map cell, entity or label to add it as a filter chip;
   chips stack and each has a ✕
 
@@ -528,7 +538,8 @@ theme; the **Theme** button toggles it and remembers the choice.
 
 | View | Answers |
 |---|---|
-| **Overview** | Headline counts against the previous period of the same length (articles, security share, critical, high, exploited, CVEs, affected organizations, distinct stories); articles per day by severity; attack layers over time and against the previous period; the critical / high / exploited feed |
+| **Overview** | Headline counts against the previous period of the same length (articles, security share, critical, high, exploited, CVEs, affected organizations, distinct stories, cyber attack incidents, AI-involved attacks); articles per day by severity; cyber attacks per day by attack type; attack layers over time and against the previous period; the critical / high / exploited feed |
+| **Cyber attacks** | The [attack tracker](#cyber-attack-tracker): incidents per day by attack type; AI involvement over time and how AI was involved; victim country, continent, sector, company-or-institution, impact level, entry vector, threat actors, attacker country, data taken; the documented list of AI-involved attacks with their evidence quotes; the incident register; CSV/JSON export of whatever is filtered |
 | **Threats** | Attack layer × attacker action heat map; actions over time; impacts, actions and article types against the previous period; threat actors; malware |
 | **Who's affected** | Affected organizations, vendors, products, reporters, sectors and regions, each with story count and worst severity |
 | **Stories & CVEs** | Stories covered by several sources (embedding clusters, with total sightings); CVE tracker with CVSS, KEV status, ransomware use and date added |
@@ -659,6 +670,164 @@ New tables from `migrations/003_analytics.sql`:
 `articles.event_at` (UTC) is the article's published time, or its fetch time
 when it has none or a future one. All time ranges use it.
 
+## Cyber attack tracker
+
+A separate search for cyber attacks around the world, independent of your
+`criteria.md`: nothing it finds is scored or sent in the digest. Its articles
+are stored with `stream = 'attacks'` and read into **incidents**, one per
+real-world attack, however many articles report it.
+
+### Where it searches
+
+`config/attacks.yaml` has the same format as `feeds.yaml`. The shipped file
+searches:
+
+- **Incident-focused outlets with full text:** DataBreaches.net, Security
+  Affairs, The Register, Infosecurity Magazine, HackRead, The Cyber Express.
+- **ransomware.live:** ransomware leak-site claims. These are the attackers'
+  word, so incidents from them are marked `claimed_by_attacker`.
+- **Google News searches** for the last two days in English (US, UK, India,
+  Australia), German, French, Spanish (Latin America), Portuguese (Brazil),
+  Japanese and Italian, plus one search for AI-involved attacks. Headlines in
+  any language are extracted into English.
+
+Incident-shaped articles that the digest feeds already carry (BleepingComputer,
+The Record, Krebs, ...) are read too (`include_digest_articles`): any security
+article classified as a breach, active exploitation or threat research, or
+labelled ransomware, data exfiltration, DDoS, fraud or espionage.
+
+Each source accepts `max_items: N`, which keeps only the first N items of a
+fetch; the Google News feeds return 100 otherwise. Cybernews is listed but
+disabled: it answers automated fetches with HTTP 403. `digest sources test
+--attacks` checks every source.
+
+### When it runs
+
+After the digest is delivered and enriched, `digest run` runs the sweep
+(`attacks.run_with_digest`; `--skip-attacks` skips it). It is recorded as its
+own run (`kind = 'attacks'` in `digest status` and on the Pipeline tab) and
+never fails or delays the digest. Its steps:
+
+1. **Search** every enabled source in `attacks.yaml`, dedupe against
+   everything stored by either search, and store what is new within
+   `attacks.lookback_hours` (72).
+2. **Enrich** the new articles: embed, cluster, and (with `attacks.classify`)
+   classify them into the taxonomy, so they count in the other tabs too. The
+   *Search* filter separates the two streams there.
+3. **Extract** incidents from the new articles first, then the backlog, up to
+   `attacks.max_per_run` (250) articles. Each article is committed as it is
+   read, so Ctrl-C is safe and the next sweep resumes.
+
+Measured with `qwen3.6:35b-a3b`: **~2 s** for a headline that is not an attack,
+**~9 s** for a headline that is, **~16 s** for a full article. A typical day of
+~150 new attack-search articles adds roughly 25 minutes of extraction plus
+15 minutes of classification after the digest has gone out. To make it cheaper,
+lower the `max_items` caps, set `attacks.classify: false`, or move the sweep to
+its own schedule with `run_with_digest: false` and a second launchd job running
+`digest attacks run`.
+
+### What an incident records
+
+| Attribute | Values |
+|---|---|
+| `victim_name` | the company or institution as commonly named, or empty when unnamed |
+| `victim_type` | company, government_agency, public_institution, nonprofit, individuals, multiple_organizations |
+| `sector` | government, finance, healthcare, technology, telecom, retail, education, energy_utilities, manufacturing, transportation, media, legal_professional, hospitality, nonprofit, consumer |
+| `country`, `continent`, `countries` | the victim's ISO 3166-1 country (the model is held to the codes), its continent, and every country affected |
+| `attack_date`, `disclosed_date` | as precise as the article states: `YYYY`, `YYYY-MM` or `YYYY-MM-DD`; never after publication |
+| `reported_at`, `last_reported_at` | first and latest article about it; the dashboard places incidents in time by `reported_at` |
+| `attack_type`, `attack_types` | ransomware, data_breach, data_extortion, ddos, phishing_bec, account_takeover, supply_chain, espionage, wiper_destructive, malware, defacement, crypto_theft_fraud, insider, unauthorized_access, vulnerability_exploitation |
+| `initial_vector` | phishing, stolen_credentials, vulnerability_exploitation, third_party_vendor, misconfiguration, social_engineering_helpdesk, brute_force, malicious_package, insider, physical |
+| `threat_actor`, `actor_type`, `attribution`, `attacker_country` | the named group (generic phrases like "North Korean hackers" are not kept as names), nation_state / cybercrime / ransomware_group / hacktivist / insider, claimed / attributed / suspected, and the attributed country |
+| `impact_level` | critical, high, medium, low. Raised automatically to high at 100k records or $1M lost, critical at 1M or $10M |
+| `impacts` | data_stolen, data_encrypted, data_leaked_published, service_outage, operational_disruption, financial_loss, physical_safety, privacy_exposure, reputational |
+| `data_types` | personal_info, financial, health, credentials, government_ids, intellectual_property, source_code, classified_government, customer_records, employee_records, communications |
+| `records_affected`, `people_affected`, `downtime_days`, `financial_loss_usd`, `ransom_demand_usd`, `ransom_paid` | only when the article states them |
+| `status`, `confirmation` | ongoing / contained / recovered; confirmed_by_victim / claimed_by_attacker / reported_by_third_party |
+| `ai_involvement`, `ai_roles`, `ai_description`, `ai_evidence` | see below |
+| `summary`, `impact_summary` | one sentence each, in English |
+
+Anything not stated is `unknown` or empty rather than guessed.
+
+### How AI involvement is documented
+
+Every incident says whether AI was involved: **confirmed** (the article says AI
+was used by the attackers, was the target, or leaked the data), **suspected**
+(the article says it is likely), or **none**. When it is involved, the incident
+records how (`ai_roles`): ai_generated_phishing, deepfake_voice_video,
+ai_assisted_malware, ai_recon_exploitation, ai_agent_abuse,
+attack_on_ai_system, prompt_injection, ai_tool_data_exposure, or
+ai_used_unspecified; a one-sentence description; and **the shortest exact quote
+from the article that shows it**, with a link to that article.
+
+The model's claim is checked, not trusted:
+
+- an article that never mentions AI (no "AI", "LLM", "deepfake", "ChatGPT",
+  "machine learning", ... in any of several languages) cannot have AI
+  involvement, whatever the model says;
+- a quote that is not in the article word for word downgrades *confirmed* to
+  *suspected*. Verified quotes carry a ✓ on the dashboard and
+  `ai_evidence_verified = true` in the export;
+- AI used only by the defenders (`ai_in_defense`) is recorded but does not
+  count as involvement in the attack.
+
+The *AI-involved attacks, documented* table on the Cyber attacks tab lists them
+all with description and quote; `digest attacks list --ai` and
+`digest attacks export --ai` do the same from the terminal.
+
+### How reports become one incident
+
+A report joins an existing incident when, within `merge_window_days` (45):
+
+1. the victim name matches, ignoring case, punctuation, suffixes like Inc/Ltd
+   and the `aliases:` in `taxonomy.yaml`; or
+2. one name's words are all in the other ("Mistral" and "Mistral AI") and the
+   countries do not conflict; or
+3. for an unnamed victim ("more than 50 Chinese payment firms"), an unnamed
+   incident of the same kind from the last 7 days has an overlapping summary.
+
+The incident is then rebuilt from all its reports: the latest report that knows
+a value wins, the largest reported count or amount wins (figures grow as an
+investigation goes on), the earliest dates win, lists are merged, and AI
+involvement is the strongest any report documents. Every report is kept in
+`incident_reports` with the model's raw answer, so an incident can always be
+traced to what each article said.
+
+### Commands and data
+
+| Command | Does |
+|---|---|
+| `digest attacks run` | search, enrich and extract (up to `max_per_run` articles) |
+| `digest attacks run --no-fetch --limit -1` | read the whole stored backlog without searching (`mise run attacks-backfill`) |
+| `digest attacks run --reextract` | redo articles read with an older `SCHEMA_VERSION` |
+| `digest attacks list [-n 50] [--ai]` | the latest incidents in the terminal |
+| `digest attacks export [--format json] [--days 30] [--ai] [--out file]` | every incident with every attribute and its source URLs |
+| `digest sources test --attacks` | fetch each attack source once |
+
+On the dashboard, **Export CSV / Export JSON** downloads exactly what the
+current filters show.
+
+Tables from `migrations/004_attacks.sql`: `incidents` (one row per incident),
+`incident_reports` (what each article said), `incident_labels` (attack types,
+impacts, data types, AI roles, countries), `incident_extractions` (every article
+read, with or without an incident, or failed). `articles.stream` and
+`runs.kind` tell the two searches apart.
+
+Settings, all optional, under `attacks:` in `settings.yaml`:
+
+```yaml
+attacks:
+  enabled: true
+  run_with_digest: true         # sweep after the digest's enrichment each morning
+  lookback_hours: 72
+  # extract_model: qwen3.6:35b-a3b   # defaults to ollama.scoring_model
+  extract_text_chars: 4000
+  max_per_run: 250
+  include_digest_articles: true
+  classify: true
+  merge_window_days: 45
+```
+
 ## Commands
 
 The examples above call `.venv/bin/digest` explicitly. To type plain `digest`
@@ -691,6 +860,9 @@ absolutely, independent of the working directory.
 | `digest enrich --limit N` | only the newest N unclassified articles |
 | `digest enrich --no-classify` | KEV, embeddings and clusters only |
 | `digest enrich --recluster` / `--reclassify` | rebuild stories / redo old taxonomy versions |
+| `digest run --skip-attacks` | deliver and enrich, but skip the cyber attack sweep |
+| `digest attacks run` / `list` / `export` | the [cyber attack tracker](#cyber-attack-tracker) |
+| `digest sources test --attacks` | test the sources in `attacks.yaml` |
 
 Every command takes `--config DIR` if you keep config elsewhere.
 
@@ -738,7 +910,7 @@ article was kept or dropped and why.
 ## Development
 
 ```bash
-.venv/bin/python -m pytest -q      # 391 tests, no network, Ollama mocked
+.venv/bin/python -m pytest -q      # 434 tests, no network, Ollama mocked
 .venv/bin/python -m ruff check .
 ```
 
@@ -764,7 +936,11 @@ src/digest/
 ├── classify.py     # classification prompt, JSON schema, validation, CVE/CVSS regexes
 ├── analytics/      # after delivery: enrich.py (orchestration), kev.py, store.py,
 │                   #   vectors.py (vector index, semantic search, story clusters)
-├── dashboard/      # server.py (localhost JSON API), queries.py, static/ (HTML/JS/CSS)
+├── attacks/        # cyber attack tracker: sweep.py (search + extraction), schema.py
+│                   #   (vocabularies, prompt, validation, AI checks), store.py (merging),
+│                   #   countries.py (ISO codes, continents), export.py (CSV/JSON)
+├── dashboard/      # server.py (localhost JSON API), queries.py, attack_queries.py,
+│                   #   static/ (HTML/JS/CSS)
 └── notify/         # Notifier protocol: imessage, console, disabled
 migrations/         # numbered .sql, applied on startup
 ```

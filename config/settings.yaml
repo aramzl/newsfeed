@@ -64,3 +64,16 @@ analytics:
     url: https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json
     user_agent: python-httpx/0.28.1   # cisa.gov 403s unrecognised agents
     min_fraction: 0.9           # ignore a download smaller than 90% of the stored catalog
+
+# The cyber attack tracker: a separate search (config/attacks.yaml) whose
+# articles are read into structured incidents. Every key is optional.
+attacks:
+  enabled: true
+  run_with_digest: true         # sweep after the digest's enrichment each morning
+  lookback_hours: 72            # attack-search items older than this are not stored
+  # extract_model: qwen3.6:35b-a3b   # defaults to ollama.scoring_model
+  extract_text_chars: 4000      # article text the incident extractor sees
+  max_per_run: 250              # articles read for incidents per sweep (new ones first)
+  include_digest_articles: true # also read incident-shaped articles from feeds.yaml
+  classify: true                # classify attack-search articles into the taxonomy too
+  merge_window_days: 45         # the same victim reported within this = one incident

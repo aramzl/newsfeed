@@ -35,12 +35,15 @@
     <label>Severity <select id="severity"><option value="">all</option></select></label>
     <label>Layer <select id="attack_layers"><option value="">all</option></select></label>
     <label>Source <select id="source"><option value="">all</option></select></label>
+    <label>Search <select id="stream"><option value="">both</option>
+      <option value="digest">digest feeds</option><option value="attacks">attack search</option></select></label>
     <label class="check"><input type="checkbox" id="exploited"> Exploited only</label>
   </form>
   <div class="chips" id="chips" aria-live="polite"></div>
 
   <nav class="tabs" role="tablist" id="tabs">
     <button role="tab" data-tab="overview">Overview</button>
+    <button role="tab" data-tab="attacks">Cyber attacks</button>
     <button role="tab" data-tab="threats">Threats</button>
     <button role="tab" data-tab="affected">Who's affected</button>
     <button role="tab" data-tab="stories">Stories &amp; CVEs</button>
@@ -57,6 +60,10 @@
         <div class="card wide"><h2>Articles per <span class="grain-word">day</span>, by severity</h2>
           <p class="sub">Classified articles only. Severity includes CISA KEV upgrades.</p>
           <div class="chart" id="ts-severity"></div></div>
+        <div class="card wide"><h2>Cyber attacks per <span class="grain-word">day</span>, by attack type</h2>
+          <p class="sub">Incidents from the attack search and incident-shaped digest articles, by when they were
+            first reported. Open the Cyber attacks tab for the full picture.</p>
+          <div class="chart" id="ov-attacks"></div></div>
         <div class="card"><h2>Attack layers over time</h2>
           <p class="sub">An article can touch several layers, so lines overlap.</p>
           <div class="chart" id="ts-layers"></div></div>
@@ -65,6 +72,65 @@
           <div class="chart" id="bd-layers"></div></div>
         <div class="card wide"><h2>Critical, high and exploited</h2>
           <div class="table-wrap" id="critical"></div></div>
+      </div>
+    </section>
+
+    <section data-panel="attacks" hidden>
+      <div class="kpis" id="attack-kpis"></div>
+      <div class="card wide toolbar">
+        <div class="search-row">
+          <label>Country <select id="inc-country"><option value="">all</option></select></label>
+          <label>Attack type <select id="inc-attack_type"><option value="">all</option></select></label>
+          <label>Sector <select id="inc-sector"><option value="">all</option></select></label>
+          <label>Victim <select id="inc-victim_type"><option value="">all</option></select></label>
+          <label>Impact <select id="inc-impact_level"><option value="">all</option></select></label>
+          <label>AI <select id="inc-ai_involvement"><option value="">all</option>
+            <option value="any">involved (confirmed or suspected)</option>
+            <option value="confirmed">confirmed</option><option value="suspected">suspected</option>
+            <option value="none">not involved</option></select></label>
+          <span class="spacer"></span>
+          <a class="button" id="export-csv" href="#" download>Export CSV</a>
+          <a class="button" id="export-json" href="#" download>Export JSON</a>
+        </div>
+        <p class="sub">One row per real-world incident: reports of the same victim from different articles are
+          merged. Time range, source, search and entity filters apply; domain, severity, layer and
+          "exploited" are article filters and do not. Click any bar to filter by it.</p>
+      </div>
+      <div class="grid two">
+        <div class="card wide"><h2>Cyber attacks per <span class="grain-word">day</span>, by attack type</h2>
+          <p class="sub">Placed by when the incident was first reported; the attack date itself is often
+            unknown or months earlier.</p>
+          <div class="chart" id="at-ts-type"></div></div>
+        <div class="card"><h2>AI involvement over time</h2>
+          <p class="sub">Confirmed: the article says AI was used in, targeted by or leaked data in the attack.
+            Suspected: the article says so is likely.</p>
+          <div class="chart" id="at-ts-ai"></div></div>
+        <div class="card"><h2>How AI was involved</h2><div class="chart" id="at-ai-roles"></div></div>
+        <div class="card"><h2>Victim country</h2><div class="chart" id="at-country"></div></div>
+        <div class="card"><h2>Continent</h2><div class="chart" id="at-continent"></div></div>
+        <div class="card"><h2>Attack types vs previous period</h2><div class="chart" id="at-type"></div></div>
+        <div class="card"><h2>Impact level</h2>
+          <p class="sub">Raised automatically to high at 100k records or $1M, critical at 1M or $10M.</p>
+          <div class="chart" id="at-impact"></div></div>
+        <div class="card"><h2>Sectors</h2><div class="chart" id="at-sector"></div></div>
+        <div class="card"><h2>Companies or institutions</h2><div class="chart" id="at-victim-type"></div></div>
+        <div class="card"><h2>How they got in</h2><div class="chart" id="at-vector"></div></div>
+        <div class="card"><h2>Threat actors</h2><div class="chart" id="at-actor"></div></div>
+        <div class="card"><h2>Attacker country (attributed)</h2><div class="chart" id="at-attacker-country"></div></div>
+        <div class="card"><h2>Data taken</h2><div class="chart" id="at-data"></div></div>
+        <div class="card wide"><h2>AI-involved attacks, documented</h2>
+          <p class="sub">How AI was involved, in the extractor's words, with the quote from the article that
+            shows it. ✓ means the quote was found verbatim in the article text.</p>
+          <div class="table-wrap" id="at-ai-table"></div></div>
+        <div class="card wide"><h2>Incident register</h2>
+          <div class="search-row">
+            <div class="seg" role="group" aria-label="Sort incidents" id="inc-order">
+              <button type="button" data-order="recent" class="on">Most recent</button>
+              <button type="button" data-order="impact">Biggest impact</button>
+              <button type="button" data-order="coverage">Most covered</button>
+            </div>
+          </div>
+          <div class="table-wrap" id="at-list"></div></div>
       </div>
     </section>
 
@@ -144,7 +210,8 @@
         <textarea id="sql" spellcheck="false" rows="9" aria-label="SQL query"></textarea>
         <p class="sub">Read-only. One statement, 1,000 rows, 5 seconds. Main tables: articles,
           article_facts (view), classifications, article_labels, entities, article_entities, sightings,
-          kev, article_clusters, runs, scores, summaries.</p>
+          kev, article_clusters, runs, scores, summaries, incidents, incident_reports,
+          incident_labels, incident_extractions.</p>
         <div class="table-wrap" id="sql-results"></div>
       </div>
     </section>

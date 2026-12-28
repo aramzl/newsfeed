@@ -26,6 +26,8 @@ def fetch_source(source: Source, fetcher: HttpFetcher, settings: FetchSettings) 
         log.exception("Source %r failed", source.name)
         return FetchResult(source_name=source.name, error=f"{type(exc).__name__}: {exc}")
 
+    if source.max_items is not None:
+        items = items[: source.max_items]
     log.info("Source %r: %d items", source.name, len(items))
     return FetchResult(source_name=source.name, items=items)
 

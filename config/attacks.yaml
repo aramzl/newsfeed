@@ -1,0 +1,145 @@
+# The cyber attack search: a second, separate search for attacks around the
+# world. Same format as feeds.yaml. Nothing found here is scored or sent in the
+# digest: every article is stored with stream = 'attacks' and read for incidents
+# (victim, country, date, attack type, actor, impact, AI involvement), which the
+# dashboard's "Cyber attacks" tab charts.
+#
+# Incident-shaped articles that the digest sources already carry (Krebs,
+# BleepingComputer, The Record, ...) are read too, so they are not repeated here.
+#
+# `max_items` keeps only the first N items of each fetch. Google News search
+# feeds return up to 100 items; capping them keeps a daily sweep to ~200 new
+# articles (~6 s each to read for incidents, plus classification).
+#
+# Google News feeds need `headline_only: true` (their links redirect with
+# JavaScript, so there is no page to read); incidents from them carry only
+# what the headline says. `when:2d` limits each query to the last two days.
+
+sources:
+  # ---------------------------------------------------------------- incident-focused outlets
+  - name: DataBreaches.net
+    type: rss
+    url: https://databreaches.net/feed/
+    tags: [breaches, incidents, worldwide]
+
+  - name: Security Affairs
+    type: rss
+    url: https://securityaffairs.com/feed
+    tags: [incidents, worldwide]
+
+  - name: The Register — Security
+    type: rss
+    url: https://www.theregister.com/security/headlines.atom
+    tags: [incidents]
+
+  - name: Infosecurity Magazine
+    type: rss
+    url: https://www.infosecurity-magazine.com/rss/news/
+    tags: [incidents, worldwide]
+    max_items: 40   # the feed lists ~250 items
+
+  - name: HackRead
+    type: rss
+    url: https://hackread.com/feed/
+    tags: [incidents, breaches]
+
+  - name: The Cyber Express
+    type: rss
+    url: https://thecyberexpress.com/feed/
+    tags: [incidents, worldwide]
+
+  # Refuses automated fetches (HTTP 403); kept here in case that changes.
+  - name: Cybernews
+    type: rss
+    url: https://cybernews.com/feed/
+    tags: [incidents, breaches]
+    max_items: 30
+    enabled: false
+
+  # Ransomware leak-site claims ("X has published a new victim"). Unconfirmed by
+  # the victim: the extractor records them as claimed_by_attacker.
+  - name: ransomware.live
+    type: rss
+    url: https://www.ransomware.live/rss.xml
+    tags: [ransomware, leak-site claims]
+    headline_only: true
+    max_items: 30
+
+  # ---------------------------------------------------------------- worldwide news searches
+  - name: Google News — cyber attacks (US)
+    type: rss
+    url: https://news.google.com/rss/search?q=(cyberattack+OR+%22cyber+attack%22+OR+ransomware+OR+%22data+breach%22+OR+hackers)+when:2d&hl=en-US&gl=US&ceid=US:en
+    tags: [incidents, north america]
+    headline_only: true
+    max_items: 15
+
+  - name: Google News — cyber attacks (UK & Europe)
+    type: rss
+    url: https://news.google.com/rss/search?q=(cyberattack+OR+%22cyber+attack%22+OR+ransomware+OR+%22data+breach%22)+when:2d&hl=en-GB&gl=GB&ceid=GB:en
+    tags: [incidents, europe]
+    headline_only: true
+    max_items: 10
+
+  - name: Google News — cyber attacks (India)
+    type: rss
+    url: https://news.google.com/rss/search?q=(cyberattack+OR+%22cyber+attack%22+OR+ransomware+OR+%22data+breach%22)+when:2d&hl=en-IN&gl=IN&ceid=IN:en
+    tags: [incidents, asia]
+    headline_only: true
+    max_items: 10
+
+  - name: Google News — cyber attacks (Australia & NZ)
+    type: rss
+    url: https://news.google.com/rss/search?q=(cyberattack+OR+%22cyber+attack%22+OR+ransomware+OR+%22data+breach%22)+when:2d&hl=en-AU&gl=AU&ceid=AU:en
+    tags: [incidents, oceania]
+    headline_only: true
+    max_items: 10
+
+  - name: Google News — Cyberangriffe (DE)
+    type: rss
+    url: https://news.google.com/rss/search?q=(Cyberangriff+OR+Hackerangriff+OR+Ransomware+OR+Datenleck)+when:2d&hl=de&gl=DE&ceid=DE:de
+    tags: [incidents, europe, german]
+    headline_only: true
+    max_items: 10
+
+  - name: Google News — cyberattaques (FR)
+    type: rss
+    url: https://news.google.com/rss/search?q=(cyberattaque+OR+ran%C3%A7ongiciel+OR+%22fuite+de+donn%C3%A9es%22)+when:2d&hl=fr&gl=FR&ceid=FR:fr
+    tags: [incidents, europe, french]
+    headline_only: true
+    max_items: 10
+
+  - name: Google News — ciberataques (ES & LatAm)
+    type: rss
+    url: https://news.google.com/rss/search?q=(ciberataque+OR+ransomware+OR+%22filtraci%C3%B3n+de+datos%22+OR+hackeo)+when:2d&hl=es-419&gl=MX&ceid=MX:es-419
+    tags: [incidents, latin america, spanish]
+    headline_only: true
+    max_items: 10
+
+  - name: Google News — ataques hacker (BR)
+    type: rss
+    url: https://news.google.com/rss/search?q=(%22ataque+hacker%22+OR+ciberataque+OR+ransomware+OR+%22vazamento+de+dados%22)+when:2d&hl=pt-BR&gl=BR&ceid=BR:pt-419
+    tags: [incidents, south america, portuguese]
+    headline_only: true
+    max_items: 10
+
+  - name: Google News — サイバー攻撃 (JP)
+    type: rss
+    url: https://news.google.com/rss/search?q=(%E3%82%B5%E3%82%A4%E3%83%90%E3%83%BC%E6%94%BB%E6%92%83+OR+%E3%83%A9%E3%83%B3%E3%82%B5%E3%83%A0%E3%82%A6%E3%82%A7%E3%82%A2+OR+%E4%B8%8D%E6%AD%A3%E3%82%A2%E3%82%AF%E3%82%BB%E3%82%B9)+when:2d&hl=ja&gl=JP&ceid=JP:ja
+    tags: [incidents, asia, japanese]
+    headline_only: true
+    max_items: 10
+
+  - name: Google News — attacchi hacker (IT)
+    type: rss
+    url: https://news.google.com/rss/search?q=(%22attacco+hacker%22+OR+ransomware+OR+%22attacco+informatico%22)+when:2d&hl=it&gl=IT&ceid=IT:it
+    tags: [incidents, europe, italian]
+    headline_only: true
+    max_items: 10
+
+  # AI-involved attacks specifically, so they are not missed in the noise.
+  - name: Google News — AI-powered cyber attacks
+    type: rss
+    url: https://news.google.com/rss/search?q=(cyberattack+OR+breach+OR+hackers+OR+scam)+(AI+OR+deepfake+OR+%22artificial+intelligence%22+OR+LLM)+when:2d&hl=en-US&gl=US&ceid=US:en
+    tags: [incidents, ai]
+    headline_only: true
+    max_items: 15

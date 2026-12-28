@@ -7,17 +7,25 @@ const SEVERITIES = ["critical", "high", "medium", "low", "info"];
 const MULTI = ["attack_layers", "actions", "impacts", "sectors", "topics"];
 const state = {
   days: "30", from: "", to: "", grain: "auto",
-  domain: "", severity: "", source: "", exploited: false,
+  domain: "", severity: "", source: "", stream: "", exploited: false,
   labels: [],      // [facet, value]
   entities: [],    // [id, name]
+  inc: [],         // [field, value]: incident filters on the Cyber attacks tab
+  incOrder: "recent",
   tab: "overview",
 };
+const INC_SELECTS = ["country", "attack_type", "sector", "victim_type", "impact_level", "ai_involvement"];
+const IMPACTS = ["critical", "high", "medium", "low", "unknown"];
+const AI_COLORS = { confirmed: "var(--series-7)", suspected: "var(--series-4)", none: "var(--other)" };
 const colorSlots = new Map();   // series name -> slot, stable for the session
 let options = { facets: {}, sources: [] };
 let searchMode = "keyword";
 
+function impactColor(level) {
+  return level === "unknown" ? "var(--sev-info)" : `var(--sev-${level})`;
+}
 function colorFor(name) {
-  if (name === "other") return "var(--other)";
+  if (name === "other" || name === "unknown") return "var(--other)";
   if (SEVERITIES.includes(name)) return `var(--sev-${name})`;
   if (!colorSlots.has(name)) colorSlots.set(name, (colorSlots.size % SERIES) + 1);
   return `var(--series-${colorSlots.get(name)})`;
@@ -29,9 +37,11 @@ function assignSlots(series) {
 
 function readHash() {
   const p = new URLSearchParams(location.hash.slice(1));
-  for (const k of ["days", "from", "to", "grain", "domain", "severity", "source", "tab"]) {
+  for (const k of ["days", "from", "to", "grain", "domain", "severity", "source", "stream", "tab"]) {
     if (p.has(k)) state[k] = p.get(k);
   }
+  state.inc = p.getAll("inc").map((v) => { const i = v.indexOf(":"); return [v.slice(0, i), v.slice(i + 1)]; })
+    .filter(([f, v]) => f && v);
   state.exploited = p.get("exploited") === "1";
   state.labels = p.getAll("label").map((v) => v.split(":")).filter((v) => v.length === 2);
   state.entities = p.getAll("entity").map((v) => {
@@ -40,9 +50,10 @@ function readHash() {
 }
 function writeHash() {
   const p = new URLSearchParams();
-  for (const k of ["days", "from", "to", "grain", "domain", "severity", "source", "tab"]) {
+  for (const k of ["days", "from", "to", "grain", "domain", "severity", "source", "stream", "tab"]) {
     if (state[k]) p.set(k, state[k]);
   }
+  state.inc.forEach(([f, v]) => p.append("inc", `${f}:${v}`));
   if (state.exploited) p.set("exploited", "1");
   state.labels.forEach(([f, v]) => p.append("label", `${f}:${v}`));
   state.entities.forEach(([id, name]) => p.append("entity", `${id}:${name}`));
@@ -63,10 +74,15 @@ function params(extra = {}) {
   if (state.domain) p.set("domain", state.domain);
   if (state.severity) p.set("severity", state.severity);
   if (state.source) p.set("source", state.source);
+  if (state.stream) p.set("stream", state.stream);
+  state.inc.forEach(([f, v]) => p.append("inc", `${f}:${v}`));
   if (state.exploited) p.set("exploited", "1");
   state.labels.forEach(([f, v]) => p.append(f, v));
   state.entities.forEach(([id]) => p.append("entity", id));
-  for (const [k, v] of Object.entries(extra)) if (v !== undefined && v !== null) p.set(k, v);
+  for (const [k, v] of Object.entries(extra)) {
+    if (v === undefined || v === null) continue;
+    if (k === "inc") p.append(k, v); else p.set(k, v);  // incident filters stack
+  }
   return p;
 }
 const nextDay = (iso) => { const d = new Date(`${iso}T00:00:00`); d.setDate(d.getDate() + 1);
@@ -94,6 +110,13 @@ function sev(level) {
 
 function addLabel(facet, value) {
   if (!state.labels.some(([f, v]) => f === facet && v === value)) state.labels.push([facet, value]);
+  refresh();
+}
+function setInc(field, value) {
+  // Single-valued incident fields hold one value; multi-valued ones stack.
+  const multi = ["attack_types", "impacts", "data_types", "ai_roles", "countries"].includes(field);
+  if (!multi) state.inc = state.inc.filter(([f]) => f !== field);
+  if (value && !state.inc.some(([f, v]) => f === field && v === value)) state.inc.push([field, value]);
   refresh();
 }
 function addEntity(id, name) {
@@ -191,6 +214,8 @@ const panels = {
           kpi("CVEs mentioned", n.cves, p.cves, { invert: true }),
           kpi("Affected organizations", n.affected_orgs, p.affected_orgs, { invert: true }),
           kpi("Distinct stories", n.stories, p.stories),
+          kpi("Cyber attacks (incidents)", n.incidents, p.incidents, { invert: true }),
+          kpi("AI-involved attacks", n.ai_incidents, p.ai_incidents, { invert: true }),
         );
         if (n.classified < n.articles) {
           c.appendChild(el("div", { class: "kpi" }, el("div", { class: "label", text: "Not yet classified" }),
@@ -205,6 +230,71 @@ const panels = {
       load("bd-layers", async (c) => hbars(c, (await api("breakdown", { facet: "attack_layers" })).rows,
         { onClick: (v) => addLabel("attack_layers", v) })),
       load("critical", async (c) => articleTable(c, (await api("critical", { limit: 40 })).rows)),
+      load("ov-attacks", async (c) => { const d = await api("attacks/timeseries", { dim: "attack_type" });
+        assignSlots(d.series); stackedBars(c, d, { colorFor }); }),
+    ]);
+  },
+
+  async attacks() {
+    const bars = (id, facet, opts = {}) => load(id, async (c) => {
+      const d = await api("attacks/breakdown", { facet, limit: opts.limit || 12 });
+      hbars(c, d.rows, { onClick: (v) => setInc(opts.field || facet, v), labelWidth: opts.labelWidth || 160,
+        color: opts.color, colorFor: opts.colorFor });
+    });
+    await Promise.all([
+      load("attack-kpis", async (c) => {
+        const o = await api("attacks/overview");
+        const n = o.current, p = o.previous;
+        c.replaceChildren(
+          kpi("Incidents", n.incidents, p.incidents, { invert: true }),
+          kpi("Named victims", n.named, p.named, { invert: true }),
+          kpi("Countries", n.countries, p.countries),
+          kpi("Ransomware", n.ransomware, p.ransomware, { invert: true }),
+          kpi("Critical impact", n.critical, p.critical, { invert: true }),
+          kpi("Records / people exposed", n.records, p.records, { invert: true }),
+          kpi("AI involved", n.ai, p.ai, { invert: true }),
+          kpi("AI confirmed", n.ai_confirmed, p.ai_confirmed, { invert: true }),
+        );
+        if (!o.corpus.incidents) {
+          c.appendChild(el("div", { class: "kpi" }, el("div", { class: "label", text: "No incidents yet" }),
+            el("div", { class: "value", text: "—" }),
+            el("div", { class: "delta", text: "run `digest attacks run` to search and extract" })));
+        }
+      }),
+      load("at-ts-type", async (c) => { const d = await api("attacks/timeseries", { dim: "attack_type" });
+        assignSlots(d.series); stackedBars(c, d, { colorFor }); }),
+      load("at-ts-ai", async (c) => {
+        const d = await api("attacks/timeseries", { dim: "ai_involvement" });
+        d.series = d.series.filter((s) => s.name !== "none");
+        stackedBars(c, d, { colorFor: (n) => AI_COLORS[n] || "var(--other)" });
+      }),
+      bars("at-ai-roles", "ai_roles", { color: "var(--series-7)", labelWidth: 180 }),
+      bars("at-country", "country", { limit: 20 }),
+      bars("at-continent", "continent", { color: "var(--series-6)" }),
+      bars("at-type", "attack_type", { colorFor, limit: 16 }),
+      bars("at-impact", "impact_level", { colorFor: impactColor }),
+      bars("at-sector", "sector", { color: "var(--series-3)" }),
+      bars("at-victim-type", "victim_type", { color: "var(--series-2)", labelWidth: 180 }),
+      bars("at-vector", "initial_vector", { color: "var(--series-5)", labelWidth: 190 }),
+      bars("at-actor", "actor", { color: "var(--series-8)" }),
+      bars("at-attacker-country", "attacker_country", { color: "var(--series-8)" }),
+      bars("at-data", "data_types", { color: "var(--series-4)" }),
+      load("at-ai-table", async (c) => {
+        const rows = (await api("attacks/list", { limit: 200, order: "recent", inc: "ai_involvement:any" })).rows
+          .filter((r) => r.ai_involvement !== "none");
+        table(c, [
+          { label: "Reported", render: (r) => when(r.reported_at) },
+          { label: "Victim", render: victimCell, cls: "title" },
+          { label: "AI", render: aiBadge },
+          { label: "How AI was involved", render: (r) => el("div", {},
+            el("div", { class: "muted", text: pretty(r.ai_roles || "") }), r.ai_description || "",
+            r.ai_evidence ? el("blockquote", { class: "evidence",
+              text: `“${r.ai_evidence}” ${r.ai_evidence_verified ? "✓" : "(not found verbatim)"}` }) : null) },
+        ], rows, { onRow: (r) => openIncident(r.id),
+          empty: "No incident in this range connects AI to the attack." });
+      }),
+      load("at-list", async (c) => incidentTable(c,
+        (await api("attacks/list", { limit: 300, order: state.incOrder })).rows)),
     ]);
   },
 
@@ -304,9 +394,14 @@ const panels = {
         el("div", { class: "kpi" }, el("div", { class: "label", text: "Unclassified backlog" }),
           el("div", { class: "value", text: fmt(h.unclassified) }),
           el("div", { class: "delta", text: "digest enrich clears it" })),
+        el("div", { class: "kpi" }, el("div", { class: "label", text: "Last attack sweep" }),
+          el("div", { class: "value", text: h.attacks.last_status || "never" }),
+          el("div", { class: "delta", text: `${h.attacks.last_sweep ? when(h.attacks.last_sweep) + " · " : ""}`
+            + `${fmt(h.attacks.found)} with incidents · ${fmt(h.attacks.none)} without · ${fmt(h.attacks.failed)} failed` })),
       );
       table(c, [
         { label: "Run", key: "id" },
+        { label: "Kind", render: (r) => (r.kind === "attacks" ? "attack sweep" : "digest") },
         { label: "Started", render: (r) => new Date(r.started_at).toLocaleString() },
         { label: "Status", key: "status" },
         { label: "Wall time", render: (r) => (r.seconds == null ? "" : r.seconds > 3600
@@ -316,6 +411,8 @@ const panels = {
         { label: "Sent", key: "n_summarized", num: true },
         { label: "Enrich", render: (r) => { if (!r.enrich_status) return "";
           const s = JSON.parse(r.enrich_summary || "{}");
+          if (r.kind === "attacks") return `${r.enrich_status} · ${fmt(s.read)} read · ${fmt(s.reports)} incidents`
+            + ` · ${fmt(s.ai_reports)} AI`;
           return `${r.enrich_status} · ${fmt(s.classified)} classified${s.kev_ok === false ? " · KEV failed" : ""}`; } },
       ], h.runs);
       table($("sources"), [
@@ -380,6 +477,12 @@ FROM article_facts f JOIN article_labels l
 ORDER BY f.event_at DESC LIMIT 100`,
   "Duplicates the digest skipped": `SELECT outcome, COUNT(*) AS items, SUM(times_seen) AS sightings
 FROM sightings GROUP BY outcome ORDER BY items DESC`,
+  "Cyber attacks with AI involvement": `SELECT reported_at, victim_name, country, attack_type,
+       ai_involvement, ai_description, ai_evidence, ai_evidence_verified
+FROM incidents WHERE ai_involvement != 'none' ORDER BY reported_at DESC LIMIT 200`,
+  "Cyber attacks per country and type": `SELECT country, continent, attack_type, COUNT(*) AS incidents,
+       SUM(COALESCE(records_affected, people_affected, 0)) AS records
+FROM incidents GROUP BY 1, 2, 3 ORDER BY incidents DESC LIMIT 200`,
   "Classification backlog by source": `SELECT a.source_name, COUNT(*) AS unclassified
 FROM articles a LEFT JOIN classifications c ON c.article_id = a.id
 WHERE c.article_id IS NULL GROUP BY 1 ORDER BY 2 DESC`,
@@ -452,6 +555,101 @@ async function openArticle(id) {
   } catch (err) { showError(body, err); }
 }
 
+// ------------------------------------------------------------------ incidents
+
+const money = (v) => (v ? `$${v >= 1e9 ? (v / 1e9).toFixed(1) + "B" : v >= 1e6 ? (v / 1e6).toFixed(1) + "M"
+  : v >= 1e3 ? Math.round(v / 1e3) + "k" : v}` : "");
+const bigNum = (v) => (v ? (v >= 1e6 ? `${(v / 1e6).toFixed(v >= 1e7 ? 0 : 1)}M` : fmt(v)) : "");
+
+function impactChip(level) {
+  if (!level || level === "unknown") return el("span", { class: "muted", text: "unknown" });
+  return sev(level);
+}
+function aiBadge(r) {
+  if (r.ai_involvement === "none") return "";
+  return el("span", { class: `badge ai ${r.ai_involvement}`, text: `AI ${r.ai_involvement}` });
+}
+function victimCell(r) {
+  const name = r.victim_name || `Unnamed ${pretty(r.victim_type)}`;
+  const url = safeUrl(r.url);
+  return el("div", {}, url ? el("a", { href: url, target: "_blank", rel: "noopener noreferrer", text: name })
+    : el("span", { text: name }),
+  el("div", { class: "muted", text: [pretty(r.victim_type), r.summary].filter(Boolean).join(" · ") }));
+}
+function incidentTable(container, rows) {
+  table(container, [
+    { label: "Reported", render: (r) => when(r.reported_at) },
+    { label: "Attack date", render: (r) => r.attack_date || "" },
+    { label: "Victim", render: victimCell, cls: "title" },
+    { label: "Country", render: (r) => r.country_name || "" },
+    { label: "Sector", render: (r) => pretty(r.sector) },
+    { label: "Attack", render: (r) => pretty(r.attack_type) },
+    { label: "Actor", render: (r) => r.threat_actor || "" },
+    { label: "Impact", render: (r) => impactChip(r.impact_level) },
+    { label: "Records", render: (r) => bigNum(r.records_affected || r.people_affected) },
+    { label: "AI", render: aiBadge },
+    { label: "Sources", key: "n_sources", num: true },
+  ], rows, { onRow: (r) => openIncident(r.id), empty: "No incidents in this range." });
+}
+
+async function openIncident(id) {
+  const drawer = $("drawer"), body = $("drawer-body");
+  drawer.hidden = false;
+  body.replaceChildren(el("div", { class: "empty", text: "Loading…" }));
+  try {
+    const i = await fetch(`/api/attacks/incident?id=${id}`).then(async (r) => {
+      const b = await r.json(); if (!r.ok) throw new Error(b.error); return b; });
+    const labels = (facet) => i.labels.filter((l) => l.facet === facet).map((l) => l.label || pretty(l.value));
+    const attrs = [
+      ["Victim type", pretty(i.victim_type)], ["Sector", pretty(i.sector)],
+      ["Country", i.country_name], ["Other countries", labels("countries").filter((c) => c !== i.country_name).join(", ")],
+      ["Attack date", i.attack_date], ["Disclosed", i.disclosed_date],
+      ["First reported", when(i.reported_at)], ["Last reported", when(i.last_reported_at)],
+      ["Attack type", pretty(i.attack_type)], ["All types", labels("attack_types").join(", ")],
+      ["How they got in", pretty(i.initial_vector)],
+      ["Threat actor", i.threat_actor ? `${i.threat_actor} (${pretty(i.actor_type)})` : ""],
+      ["Attribution", pretty(i.attribution)], ["Attacker country", i.attacker_country_name],
+      ["Records affected", bigNum(i.records_affected)], ["People affected", bigNum(i.people_affected)],
+      ["Data taken", labels("data_types").join(", ")], ["Consequences", labels("impacts").join(", ")],
+      ["Downtime", i.downtime_days ? `${i.downtime_days} days` : ""],
+      ["Financial loss", money(i.financial_loss_usd)], ["Ransom demanded", money(i.ransom_demand_usd)],
+      ["Ransom paid", i.ransom_paid === "unknown" ? "" : i.ransom_paid],
+      ["Status", pretty(i.status)], ["Confirmation", pretty(i.confirmation)],
+    ].filter(([, v]) => v && v !== "unknown");
+    const sections = [
+      el("h3", { text: i.victim_name || `Unnamed ${pretty(i.victim_type)}` }),
+      el("div", { style: "margin-top:4px" }, impactChip(i.impact_level), aiBadge(i)),
+      i.summary ? el("p", { text: i.summary }) : null,
+      i.impact_summary ? el("p", { class: "muted", text: i.impact_summary }) : null,
+      el("dl", { class: "attrs" }, attrs.flatMap(([k, v]) => [el("dt", { text: k }), el("dd", { text: v })])),
+    ];
+    if (i.ai_involvement !== "none" || i.ai_description) {
+      sections.push(el("h4", { text: "AI involvement" }),
+        el("div", {}, `${pretty(i.ai_involvement)} · ${labels("ai_roles").join(", ")}`),
+        i.ai_description ? el("p", { text: i.ai_description }) : null,
+        i.ai_evidence ? el("blockquote", { class: "evidence", text: `“${i.ai_evidence}” `
+          + (i.ai_evidence_verified ? "✓ found verbatim in the article" : "(not found verbatim)") }) : null);
+    }
+    const filters = [
+      i.country && ["Filter by this country", () => setInc("country", i.country)],
+      i.threat_actor && ["Filter by this actor", () => setInc("actor", i.threat_actor)],
+      i.victim_entity_id && ["Show this victim's articles", () => { state.tab = "overview"; $("drawer").hidden = true;
+        addEntity(i.victim_entity_id, i.victim_name); }],
+    ].filter(Boolean);
+    if (filters.length) sections.push(el("div", { class: "tags" }, filters.map(([t, f]) =>
+      el("button", { type: "button", class: "tag", text: t, onclick: f }))));
+    const box = el("div");
+    sections.push(el("h4", { text: `Reported in ${i.reports.length} article(s)` }), box);
+    body.replaceChildren(...sections.filter(Boolean));
+    table(box, [
+      { label: "Date", render: (r) => when(r.event_at) },
+      { label: "Article", render: (r) => el("div", {}, r.title, el("div", { class: "muted",
+        text: `${r.source_name} · ${r.stream === "attacks" ? "attack search" : "digest feed"}` })) },
+      { label: "AI", render: (r) => (r.ai_involvement === "none" ? "" : r.ai_involvement) },
+    ], i.reports, { onRow: (r) => openArticle(r.article_id) });
+  } catch (err) { showError(body, err); }
+}
+
 // ------------------------------------------------------------------ controls
 
 function syncControls() {
@@ -461,7 +659,14 @@ function syncControls() {
   });
   $("from").value = state.from; $("to").value = state.to;
   $("grain").value = state.grain;
-  for (const id of ["domain", "severity", "source"]) $(id).value = state[id];
+  for (const id of ["domain", "severity", "source", "stream"]) $(id).value = state[id];
+  for (const f of INC_SELECTS) {
+    const hit = state.inc.find(([k]) => k === f);
+    $(`inc-${f}`).value = hit ? hit[1] : "";
+  }
+  document.querySelectorAll("#inc-order button").forEach((b) => b.classList.toggle("on", b.dataset.order === state.incOrder));
+  $("export-csv").href = `/api/attacks/export?${params({ format: "csv" })}`;
+  $("export-json").href = `/api/attacks/export?${params({ format: "json" })}`;
   const layer = state.labels.find(([f]) => f === "attack_layers");
   $("attack_layers").value = layer ? layer[1] : "";
   $("exploited").checked = state.exploited;
@@ -474,8 +679,13 @@ function syncControls() {
     el("button", { type: "button", "aria-label": `Remove ${text}`, text: "✕", onclick: onRemove })));
   state.labels.forEach(([f, v], i) => chip(`${pretty(f)}: ${pretty(v)}`, () => { state.labels.splice(i, 1); refresh(); }));
   state.entities.forEach(([, name], i) => chip(name, () => { state.entities.splice(i, 1); refresh(); }));
+  state.inc.forEach(([f, v], i) => {
+    const country = (options.attacks?.country || []).find((c) => c.value === v);
+    chip(`attack ${pretty(f)}: ${country && f.includes("country") ? country.description : pretty(v)}`,
+      () => { state.inc.splice(i, 1); refresh(); });
+  });
   if (chips.length > 1) chips.push(el("button", { type: "button", class: "ghost", text: "Clear all",
-    onclick: () => { state.labels = []; state.entities = []; refresh(); } }));
+    onclick: () => { state.labels = []; state.entities = []; state.inc = []; refresh(); } }));
   $("chips").replaceChildren(...chips);
 }
 
@@ -503,9 +713,12 @@ function wire() {
     if (!state.to) state.to = new Date().toISOString().slice(0, 10); refresh(); });
   $("to").addEventListener("change", () => { state.to = $("to").value; if (state.from) refresh(); });
   $("grain").addEventListener("change", () => { state.grain = $("grain").value; refresh(); });
-  for (const id of ["domain", "severity", "source"]) {
+  for (const id of ["domain", "severity", "source", "stream"]) {
     $(id).addEventListener("change", () => { state[id] = $(id).value; refresh(); });
   }
+  for (const f of INC_SELECTS) $(`inc-${f}`).addEventListener("change", () => setInc(f, $(`inc-${f}`).value));
+  document.querySelectorAll("#inc-order button").forEach((b) => b.addEventListener("click", () => {
+    state.incOrder = b.dataset.order; refresh(); }));
   $("attack_layers").addEventListener("change", () => {
     state.labels = state.labels.filter(([f]) => f !== "attack_layers");
     if ($("attack_layers").value) state.labels.push(["attack_layers", $("attack_layers").value]);
@@ -554,6 +767,13 @@ async function init() {
   fillSelect("severity", SEVERITIES);
   fillSelect("attack_layers", (options.facets.attack_layers || []).map((v) => v.value));
   fillSelect("source", options.sources || []);
+  const vocab = options.attacks || {};
+  for (const f of ["attack_type", "sector", "victim_type"]) {
+    fillSelect(`inc-${f}`, (vocab[f] || []).map((v) => v.value));
+  }
+  fillSelect("inc-impact_level", IMPACTS);
+  const countrySel = $("inc-country");
+  for (const c of vocab.country || []) countrySel.appendChild(el("option", { value: c.value, text: c.description }));
   refresh();
 }
 

@@ -22,7 +22,7 @@ import numpy as np
 from ..analytics.vectors import VectorIndex, load_index
 from ..config import Config
 from ..ollama import OllamaClient
-from . import queries
+from . import attack_queries, queries
 from .queries import Filters, QueryError
 
 log = logging.getLogger(__name__)
@@ -123,7 +123,19 @@ def handle_api(state: DashboardState, path: str, params: dict, body: bytes | Non
         if path == "/api/stories":
             return queries.stories(conn, flt, _int(params, "limit", 30))
         if path == "/api/health":
-            return queries.health(conn, flt)
+            return {**queries.health(conn, flt), "attacks": attack_queries.health(conn)}
+        if path == "/api/attacks/overview":
+            return attack_queries.overview(conn, flt)
+        if path == "/api/attacks/timeseries":
+            return attack_queries.timeseries(conn, flt, _one(params, "dim", "attack_type"))
+        if path == "/api/attacks/breakdown":
+            return attack_queries.breakdown(conn, flt, _one(params, "facet", "country"),
+                                            _int(params, "limit", 15, 250))
+        if path == "/api/attacks/list":
+            return attack_queries.incidents(conn, flt, _int(params, "limit", 100, 1000),
+                                            order=_one(params, "order", "recent"))
+        if path == "/api/attacks/incident":
+            return attack_queries.incident_detail(conn, _int(params, "id", 0, 10**12))
         if path == "/api/search":
             text = (_one(params, "q", "") or "").strip()
             mode = _one(params, "mode", "keyword")
@@ -187,6 +199,9 @@ def make_handler(state: DashboardState):
                 self._json(HTTPStatus.FORBIDDEN, {"error": "dashboard is localhost-only"})
                 return
             url = urlsplit(self.path)
+            if url.path == "/api/attacks/export":
+                self._export(parse_qs(url.query))
+                return
             if url.path.startswith("/api/"):
                 try:
                     self._json(HTTPStatus.OK,
@@ -207,6 +222,34 @@ def make_handler(state: DashboardState):
                 return
             self._send(HTTPStatus.OK, target.read_bytes(),
                        _CONTENT_TYPES.get(target.suffix, "application/octet-stream"))
+
+        def _export(self, params: dict) -> None:
+            """Incidents matching the filters as a CSV or JSON download."""
+            from ..attacks.export import to_csv, to_json
+
+            fmt = _one(params, "format", "csv")
+            try:
+                if fmt not in ("csv", "json"):
+                    raise QueryError("format must be csv or json")
+                conn = state.connect()
+                try:
+                    rows = attack_queries.export(conn, Filters.from_params(params))
+                finally:
+                    conn.close()
+            except QueryError as exc:
+                self._json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                return
+            body = (to_csv(rows) if fmt == "csv" else to_json(rows)).encode()
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", "text/csv; charset=utf-8" if fmt == "csv"
+                             else "application/json; charset=utf-8")
+            self.send_header("Content-Disposition",
+                             f'attachment; filename="cyber-incidents.{fmt}"')
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.end_headers()
+            self.wfile.write(body)
 
         def do_GET(self):
             self._dispatch(None)

@@ -58,14 +58,23 @@ class DigestPipeline:
         ollama: OllamaClient,
         fetcher: HttpFetcher,
         notifier: Notifier,
+        *,
+        sources: list | None = None,
+        lookback_hours: int | None = None,
+        stream: str = "digest",
     ) -> None:
+        """``sources``, ``lookback_hours`` and ``stream`` let the cyber attack
+        search reuse the collection stages with its own sources and window."""
         self._config = config
         self._conn = conn
         self._ollama = ollama
         self._fetcher = fetcher
         self._notifier = notifier
         self._settings = config.settings
-        self._sources_by_name = {source.name: source for source in config.sources}
+        self._sources = sources if sources is not None else config.sources
+        self._lookback_hours = lookback_hours or config.settings.selection.lookback_hours
+        self._stream = stream
+        self._sources_by_name = {source.name: source for source in self._sources}
         self._timer = RunTimer()
         self._sightings: dict[tuple[str, str], dict] = {}
         self._preferences = PreferenceStore(
@@ -83,7 +92,7 @@ class DigestPipeline:
         from .sources import fetch_source
 
         results = []
-        for source in self._config.enabled_sources:
+        for source in [s for s in self._sources if s.enabled]:
             with self._timer.time("fetch_source") as elapsed:
                 result = fetch_source(source, self._fetcher, self._settings.fetch)
             log.info(
@@ -115,9 +124,7 @@ class DigestPipeline:
         """Items with no date are kept — scraped pages rarely carry one."""
         if item.published_at is None:
             return True
-        cutoff = datetime.now(UTC) - timedelta(
-            hours=self._settings.selection.lookback_hours
-        )
+        cutoff = datetime.now(UTC) - timedelta(hours=self._lookback_hours)
         published = item.published_at
         if published.tzinfo is None:
             published = published.replace(tzinfo=UTC)
@@ -127,7 +134,7 @@ class DigestPipeline:
         """Drop stale items, URLs already stored, and repeats of the same story."""
         cutoff_iso = (
             datetime.now().astimezone()
-            - timedelta(hours=self._settings.selection.lookback_hours * 2)
+            - timedelta(hours=self._lookback_hours * 2)
         ).isoformat(timespec="seconds")
 
         seen_urls = db.known_urls(self._conn)
@@ -262,6 +269,7 @@ class DigestPipeline:
                 published_at=item.published_at,
                 extracted_text=text,
                 content_hash=dedupe.content_hash(text),
+                stream=self._stream,
             )
             self._settle_sighting(item, "stored")
             articles.append(
@@ -445,6 +453,31 @@ class DigestPipeline:
     # orchestration
     # ------------------------------------------------------------------ #
 
+    def collect(self, run_id: int, counts: RunCounts, errors: list[str]) -> list[Article]:
+        """Fetch, dedupe, extract and store: everything before scoring."""
+        with self._timer.time("phase:fetch") as phase:
+            fetched = self._fetch(run_id, errors)
+        counts.fetched = len(fetched)
+        log.info("PHASE fetch: %d items from %d sources in %.1fs",
+                 counts.fetched, len([s for s in self._sources if s.enabled]), phase.seconds)
+
+        with self._timer.time("phase:dedupe") as phase:
+            fresh = self._dedupe(fetched)
+        log.info("PHASE dedupe: %d items remain after lookback in %.1fs",
+                 len(fresh), phase.seconds)
+
+        with self._timer.time("phase:extract") as phase:
+            articles = self._store_new_articles(fresh, errors)
+        counts.new = len(articles)
+        self._record_sightings(run_id)
+        log.info("PHASE extract: %d new articles with usable text in %.1fs",
+                 counts.new, phase.seconds)
+        return articles
+
+    @property
+    def timer(self) -> RunTimer:
+        return self._timer
+
     def run(self, *, when: date | None = None) -> RunOutcome:
         """Execute one full run and deliver the digest."""
         when = when or date.today()  # noqa: DTZ011 - the digest is dated in local time
@@ -456,23 +489,7 @@ class DigestPipeline:
         log.info("=== Digest run %d started (%s) ===", run_id, when.isoformat())
 
         try:
-            with self._timer.time("phase:fetch") as phase:
-                fetched = self._fetch(run_id, errors)
-            counts.fetched = len(fetched)
-            log.info("PHASE fetch: %d items from %d sources in %.1fs",
-                     counts.fetched, len(self._config.enabled_sources), phase.seconds)
-
-            with self._timer.time("phase:dedupe") as phase:
-                fresh = self._dedupe(fetched)
-            log.info("PHASE dedupe: %d items remain after lookback in %.1fs",
-                     len(fresh), phase.seconds)
-
-            with self._timer.time("phase:extract") as phase:
-                articles = self._store_new_articles(fresh, errors)
-            counts.new = len(articles)
-            self._record_sightings(run_id)
-            log.info("PHASE extract: %d new articles with usable text in %.1fs",
-                     counts.new, phase.seconds)
+            articles = self.collect(run_id, counts, errors)
 
             with self._timer.time("phase:score") as phase:
                 scored = self._score(articles, errors)

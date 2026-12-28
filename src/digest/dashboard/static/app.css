@@ -174,3 +174,17 @@ textarea { width: 100%; font-family: ui-monospace, SFMono-Regular, Menlo, monosp
 @media (forced-colors: active) {
   .chart .mark { stroke: CanvasText; stroke-width: 1; }
 }
+
+/* cyber attacks tab */
+.toolbar .search-row { flex-wrap: wrap; gap: 10px; }
+.toolbar .spacer { flex: 1; }
+a.button { display: inline-block; border: 1px solid var(--border); border-radius: 6px; padding: 4px 10px;
+  color: var(--text-primary); text-decoration: none; background: var(--surface-1); }
+a.button:hover { border-color: var(--text-secondary); }
+.badge.ai { border-color: var(--series-7); color: var(--text-primary); font-weight: 600; }
+.badge.ai.suspected { border-style: dashed; font-weight: 400; }
+blockquote.evidence { margin: 4px 0 0; padding-left: 8px; border-left: 2px solid var(--border);
+  color: var(--text-secondary); font-style: italic; }
+dl.attrs { display: grid; grid-template-columns: max-content 1fr; gap: 2px 12px; margin: 8px 0; }
+dl.attrs dt { color: var(--text-secondary); }
+dl.attrs dd { margin: 0; }
